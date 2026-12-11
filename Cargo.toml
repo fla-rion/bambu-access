@@ -1,0 +1,28 @@
+[package]
+name = "bambu-access"
+version = "0.1.0"
+edition = "2024"
+description = "Barrierefreie Oberfläche für Bambu Studio / Accessible front end for Bambu Studio"
+license = "AGPL-3.0-only"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+winreg = "0.55"
+wxdragon = "0.9.25"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+debug = false
+strip = true
+
+[build-dependencies]
+embed-manifest = "1.5.1"

@@ -1,0 +1,247 @@
+//! Tab "Options", help and the dialog for a missing Bambu Studio.
+
+use super::widgets::*;
+use super::{Page, Tab, announce, app};
+use crate::engine::i18n::{Lang, lang, set_lang, tr};
+use crate::engine::options::TABLE;
+use crate::engine::studio::{DOWNLOAD_URL, Problem, detect};
+use crate::trf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use wxdragon::prelude::*;
+
+#[derive(Clone)]
+pub struct ProgramPage {
+    path: TextCtrl,
+    state: TextCtrl,
+}
+
+impl ProgramPage {
+    pub fn new(form: &Form) -> Rc<dyn Page> {
+        // both names stay as they are, so that everyone finds their language
+        let language = form.choice(
+            "Sprache / Language",
+            &["Deutsch".into(), "English".into()],
+            Some(if lang() == Lang::De { 0 } else { 1 }),
+        );
+        language.on_selection_changed(move |_| {
+            let new = if language.get_selection() == Some(0) { Lang::De } else { Lang::En };
+            if new == lang() {
+                return;
+            }
+            set_lang(new);
+            app().config.borrow_mut().lang = Some(new);
+            // not while this control is still handling its event
+            call_after(Box::new(|| {
+                app().rebuild(Tab::Program);
+                announce(tr("Die Sprache ist jetzt Deutsch.", "The language is now English."));
+            }));
+        });
+        let path = form.text(
+            tr("Pfad zu bambu-studio.exe, leer für automatische Suche", "Path to bambu-studio.exe, empty to search automatically"),
+            "",
+        );
+        let row = form.row();
+        let browse = row.button(tr("bambu-studio.exe auswählen…", "Choose bambu-studio.exe…"));
+        let check = row.button(tr("Pfad übernehmen und prüfen", "Apply and check path"));
+        let get = row.button(tr("Bambu Studio herunterladen", "Download Bambu Studio"));
+        let state = form.reading(tr("Gefundenes Bambu Studio", "Bambu Studio that was found"), 130, true);
+        let v = Self { path, state };
+        let c = v.clone();
+        browse.on_click(move |_| {
+            if let Some(p) = choose_exe(&app().frame()) {
+                c.path.set_value(&p.to_string_lossy());
+                c.apply();
+            }
+        });
+        let c = v.clone();
+        check.on_click(move |_| c.apply());
+        get.on_click(|_| download());
+        Rc::new(v)
+    }
+
+    fn apply(&self) {
+        app().config.borrow_mut().studio_path = self.path.get_value().trim().trim_matches('"').to_string();
+        app().reload_studio();
+        self.show();
+        let problem = app().studio.borrow().as_ref().err().map(|m| m.problem());
+        match problem {
+            Some(p) => error(&app().frame(), &p),
+            None => announce(tr("Bambu Studio gefunden, alles bereit.", "Bambu Studio found, everything is ready.")),
+        }
+    }
+}
+
+impl Page for ProgramPage {
+    fn show(&self) {
+        self.path.change_value(&app().config.borrow().studio_path);
+        let text = match &*app().studio.borrow() {
+            Ok(s) => trf!(
+                "Programm: {}\nVersion: {}\nDrucker mit Profilen: {}\nBeschreibungen der Einstellungen aus Version {}",
+                "Program: {}\nVersion: {}\nPrinters with profiles: {}\nDescriptions of the settings from version {}",
+                s.exe.display(),
+                s.version.as_deref().unwrap_or(tr("unbekannt", "unknown")),
+                app().store.borrow().printers.len(),
+                TABLE.source_version
+            ),
+            Err(m) => {
+                let p = m.problem();
+                format!("{}\n{}", p.title, p.text)
+            }
+        };
+        self.state.change_value(&text);
+    }
+}
+
+fn choose_exe(parent: &dyn WxWidget) -> Option<PathBuf> {
+    let title = tr("bambu-studio.exe auswählen", "Choose bambu-studio.exe");
+    open_files(parent, title, "bambu-studio.exe|bambu-studio.exe|*.exe|*.exe", false).into_iter().next()
+}
+
+pub fn download() {
+    if !shell_open(DOWNLOAD_URL, "") {
+        let text = trf!("Öffne diese Adresse im Browser:\n{}", "Open this address in a browser:\n{}", DOWNLOAD_URL);
+        error(&app().frame(), &Problem::new(tr("Der Browser lässt sich nicht öffnen", "The browser cannot be opened"), text));
+    }
+}
+
+/// Explains that Bambu Studio is missing and offers every way to get on.
+pub fn missing_dialog(parent: &dyn WxWidget) {
+    let Some(p) = app().studio.borrow().as_ref().err().map(|m| m.problem()) else { return };
+    let title = p.title.clone();
+    let closed = dialog(parent, &title, (620, 380), false, move |form, d| {
+        let text = form.reading(tr("Was ist passiert", "What happened"), 150, true);
+        text.change_value(&format!("{}\n\n{}", p.title, p.text));
+        let choose = form.button(tr("bambu-studio.exe auswählen…", "Choose bambu-studio.exe…"));
+        let get = form.button(tr("Bambu Studio herunterladen", "Download Bambu Studio"));
+        let again = form.button(tr("Automatisch suchen", "Search automatically"));
+        choose.on_click(move |_| {
+            let Some(path) = choose_exe(&d) else { return };
+            match detect(Some(Path::new(&path))) {
+                Ok(_) => {
+                    app().config.borrow_mut().studio_path = path.to_string_lossy().into_owned();
+                    app().reload_studio();
+                    d.end_modal(ID_OK);
+                }
+                Err(m) => error(&d, &m.problem()),
+            }
+        });
+        get.on_click(|_| download());
+        again.on_click(move |_| {
+            // a wrong path in the options would be in the way
+            if detect(None).is_ok() {
+                app().config.borrow_mut().studio_path.clear();
+                app().reload_studio();
+                d.end_modal(ID_OK);
+            } else {
+                announce(tr(
+                    "Bambu Studio wurde nicht gefunden. Installiere es zuerst.",
+                    "Bambu Studio was not found. Install it first.",
+                ));
+            }
+        });
+        text.set_focus();
+        Box::new(|| true)
+    });
+    let _ = closed;
+    app().refresh();
+    if app().studio.borrow().is_ok() {
+        announce(tr("Bambu Studio gefunden, alles bereit.", "Bambu Studio found, everything is ready."));
+    }
+}
+
+fn text_dialog(title: &str, label: &str, text: &str) {
+    dialog(&app().frame(), title, (700, 560), false, |form, _| {
+        let t = form.reading(label, 400, true);
+        t.change_value(text);
+        t.set_insertion_point(0);
+        t.set_focus();
+        Box::new(|| true)
+    });
+}
+
+pub fn shortcuts() {
+    let text = tr(
+        "So druckst du ein Modell:\n\
+         1. Strg+O: Modell auswählen.\n\
+         2. Strg+2: Drucker, Druckplatte und Filament prüfen.\n\
+         3. Strg+3: Druckprofil wählen und bei Bedarf Einstellungen ändern.\n\
+         4. F5: Slicen. Danach öffnet sich das Ergebnis mit Druckzeit und Filamentverbrauch.\n\
+         5. Im Ergebnis „Mit Bambu Connect drucken“ wählen.\n\
+         \n\
+         Überall:\n\
+         Tab und Umschalt+Tab: zum nächsten oder vorigen Feld\n\
+         Strg+Tab und Strg+Umschalt+Tab: zum nächsten oder vorigen Reiter\n\
+         Strg+1 bis Strg+8: direkt zu einem Reiter\n\
+         Alt oder F10: Menü\n\
+         F1: diese Hilfe\n\
+         \n\
+         Dateien:\n\
+         Strg+O: Modelle hinzufügen\n\
+         Strg+N: neues Projekt\n\
+         Strg+Umschalt+O: Projekt öffnen\n\
+         Strg+S: Projekt speichern\n\
+         Strg+Umschalt+S: Projekt unter neuem Namen speichern\n\
+         Strg+E: als Projekt für Bambu Studio exportieren\n\
+         \n\
+         Slicen:\n\
+         F5: starten\n\
+         Umschalt+F5: abbrechen\n\
+         \n\
+         In der Modellliste:\n\
+         Entf: Modell entfernen\n\
+         Eingabe: Größe und Lage\n\
+         \n\
+         In der Einstellungsliste:\n\
+         Pfeiltasten: Einstellung wählen\n\
+         Eingabe oder F2: Wert bearbeiten, Eingabe führt zurück zur Liste\n\
+         Änderungen gelten sofort. Das Suchfeld durchsucht immer alle Bereiche.\n\
+         Zahlen kannst du mit Komma oder Punkt schreiben.",
+        "How to print a model:\n\
+         1. Ctrl+O: choose a model.\n\
+         2. Ctrl+2: check printer, build plate and filament.\n\
+         3. Ctrl+3: choose a print profile and change settings if needed.\n\
+         4. F5: slice. The result opens with print time and filament use.\n\
+         5. Choose “Print with Bambu Connect” in the result.\n\
+         \n\
+         Everywhere:\n\
+         Tab and Shift+Tab: next or previous field\n\
+         Ctrl+Tab and Ctrl+Shift+Tab: next or previous tab\n\
+         Ctrl+1 to Ctrl+8: go to a tab directly\n\
+         Alt or F10: menu\n\
+         F1: this help\n\
+         \n\
+         Files:\n\
+         Ctrl+O: add models\n\
+         Ctrl+N: new project\n\
+         Ctrl+Shift+O: open project\n\
+         Ctrl+S: save project\n\
+         Ctrl+Shift+S: save project under a new name\n\
+         Ctrl+E: export as a project for Bambu Studio\n\
+         \n\
+         Slicing:\n\
+         F5: start\n\
+         Shift+F5: cancel\n\
+         \n\
+         In the model list:\n\
+         Delete: remove model\n\
+         Enter: size and position\n\
+         \n\
+         In the list of settings:\n\
+         Arrow keys: choose a setting\n\
+         Enter or F2: edit the value, Enter goes back to the list\n\
+         Changes apply at once. The search field always searches all areas.\n\
+         Numbers can be written with a comma or a point.",
+    );
+    text_dialog(tr("Bedienung und Tastenkürzel", "Usage and keyboard shortcuts"), tr("Hilfe", "Help"), text);
+}
+
+pub fn about() {
+    let text = trf!(
+        "Bambu Access {}\n\nEine barrierefreie Oberfläche für Bambu Studio. Das Slicen übernimmt das installierte Bambu Studio.\n\nNamen und Beschreibungen der Einstellungen stammen aus Bambu Studio {} und stehen unter der Lizenz AGPL 3.0.\n\nDies ist kein Produkt von Bambu Lab.",
+        "Bambu Access {}\n\nAn accessible front end for Bambu Studio. The installed Bambu Studio does the slicing.\n\nNames and descriptions of the settings come from Bambu Studio {} and are licensed under AGPL 3.0.\n\nThis is not a product of Bambu Lab.",
+        env!("CARGO_PKG_VERSION"),
+        TABLE.source_version
+    );
+    text_dialog(tr("Über Bambu Access", "About Bambu Access"), tr("Über dieses Programm", "About this program"), &text);
+}
