@@ -6,6 +6,7 @@ mod profiles;
 mod program;
 mod settings;
 mod slicing;
+mod thingiverse;
 pub mod widgets;
 
 use crate::engine::config::{self, Config};
@@ -15,6 +16,7 @@ use crate::engine::presets::{Store, short_name};
 use crate::engine::project::Project;
 use crate::engine::report::Report;
 use crate::engine::studio::{self, Missing, Problem, Studio};
+use crate::platform;
 use crate::trf;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -24,16 +26,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{TryRecvError, channel};
 use widgets::*;
-use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW};
-use wxdragon::accessible::AccObjectType;
 use wxdragon::prelude::*;
 use wxdragon::timer::Timer;
 
 pub const PROJECT_TYPE: &str = "bambuaccess";
-
-/// Tells a screen reader to speak a text although it does not have the focus.
-const EVENT_OBJECT_LIVEREGIONCHANGED: u32 = 0x8019;
 
 /// Called regularly; returns what is to be done once the task is finished.
 type Task = Box<dyn FnMut() -> Option<Box<dyn FnOnce()>>>;
@@ -96,10 +92,11 @@ pub enum Tab {
     Slice,
     Result,
     Program,
+    Thingiverse,
 }
 
 impl Tab {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Models,
         Self::Printer,
         Self::Process,
@@ -108,6 +105,7 @@ impl Tab {
         Self::Slice,
         Self::Result,
         Self::Program,
+        Self::Thingiverse,
     ];
 
     fn title(self) -> &'static str {
@@ -120,6 +118,7 @@ impl Tab {
             Self::Slice => tr("Slicen", "Slice"),
             Self::Result => tr("Ergebnis", "Result"),
             Self::Program => tr("Optionen", "Options"),
+            Self::Thingiverse => "Thingiverse",
         }
     }
 }
@@ -249,7 +248,7 @@ impl App {
         let Some(text) = self.message.borrow_mut().take() else { return };
         let Some(line) = self.status.borrow().last().copied() else { return };
         line.set_label(&text.replace('&', "&&"));
-        Accessible::notify_event(EVENT_OBJECT_LIVEREGIONCHANGED, &line, AccObjectType::Client, 0);
+        platform::announce_live_region(&line);
     }
 
     /// Looks for Bambu Studio again and reads the profiles.
@@ -400,6 +399,7 @@ impl App {
                 Tab::Slice => slicing::SlicePage::new(&form),
                 Tab::Result => slicing::ResultPage::new(&form),
                 Tab::Program => program::ProgramPage::new(&form),
+                Tab::Thingiverse => thingiverse::ThingiversePage::new(&form),
             };
             book.add_page(&form.panel, t.title(), false, None);
             pages.push(page);
@@ -500,6 +500,25 @@ const DOWNLOAD: i32 = 6012;
 const TAB: i32 = 6100;
 
 fn menu_bar() -> MenuBar {
+    // wxWidgets translates Ctrl+X to Cmd+X on macOS automatically.
+    // Platform-specific accelerators only needed where the key itself differs.
+    #[cfg(not(target_os = "macos"))]
+    let quit_accel = tr("&Beenden\tAlt+F4", "E&xit\tAlt+F4");
+    #[cfg(target_os = "macos")]
+    let quit_accel = tr("&Beenden\tCtrl+Q", "E&xit\tCtrl+Q");
+
+    // F5 requires Fn on many Mac keyboards; Ctrl+R (→ Cmd+R) is more ergonomic.
+    #[cfg(not(target_os = "macos"))]
+    let slice_accel = tr("&Slicen starten\tF5", "&Start slicing\tF5");
+    #[cfg(target_os = "macos")]
+    let slice_accel = tr("&Slicen starten\tCtrl+R", "&Start slicing\tCtrl+R");
+
+    // F1 requires Fn on most Mac keyboards; Ctrl+? (→ Cmd+?) is the macOS convention.
+    #[cfg(not(target_os = "macos"))]
+    let keys_accel = tr("&Bedienung und Tastenkürzel\tF1", "&Usage and keyboard shortcuts\tF1");
+    #[cfg(target_os = "macos")]
+    let keys_accel = tr("&Bedienung und Tastenkürzel\tCtrl+/", "&Usage and keyboard shortcuts\tCtrl+/");
+
     let file = Menu::builder()
         .append_item(NEW, tr("&Neues Projekt\tCtrl+N", "&New project\tCtrl+N"), "")
         .append_item(ADD, tr("&Modelle hinzufügen…\tCtrl+O", "Add &models…\tCtrl+O"), "")
@@ -509,18 +528,28 @@ fn menu_bar() -> MenuBar {
         .append_item(SAVE_AS, tr("Projekt speichern &unter…\tCtrl+Shift+S", "Save project &as…\tCtrl+Shift+S"), "")
         .append_item(EXPORT, tr("Für &Bambu Studio exportieren…\tCtrl+E", "&Export for Bambu Studio…\tCtrl+E"), "")
         .append_separator()
-        .append_item(QUIT, tr("&Beenden\tAlt+F4", "E&xit\tAlt+F4"), "")
+        .append_item(QUIT, quit_accel, "")
         .build();
     let mut tabs = Menu::builder();
     for (i, t) in Tab::ALL.iter().enumerate() {
-        tabs = tabs.append_item(TAB + i as i32, &format!("&{} {}\tCtrl+{}", i + 1, t.title(), i + 1), "");
+        // On macOS the last tab (Options / Einstellungen) gets Cmd+, in addition to Cmd+8,
+        // following the platform convention for preferences.
+        #[cfg(target_os = "macos")]
+        let label = if *t == Tab::Program {
+            format!("&{} {}\tCtrl+,", i + 1, t.title())
+        } else {
+            format!("&{} {}\tCtrl+{}", i + 1, t.title(), i + 1)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let label = format!("&{} {}\tCtrl+{}", i + 1, t.title(), i + 1);
+        tabs = tabs.append_item(TAB + i as i32, &label, "");
     }
     let slice = Menu::builder()
-        .append_item(SLICE, tr("&Slicen starten\tF5", "&Start slicing\tF5"), "")
+        .append_item(SLICE, slice_accel, "")
         .append_item(CANCEL, tr("Slicen &abbrechen\tShift+F5", "&Cancel slicing\tShift+F5"), "")
         .build();
     let help = Menu::builder()
-        .append_item(KEYS, tr("&Bedienung und Tastenkürzel\tF1", "&Usage and keyboard shortcuts\tF1"), "")
+        .append_item(KEYS, keys_accel, "")
         .append_item(DOWNLOAD, tr("Bambu Studio &herunterladen", "&Download Bambu Studio"), "")
         .append_item(ABOUT, tr("&Über Bambu Access", "&About Bambu Access"), "")
         .build();
@@ -538,9 +567,7 @@ fn load_store(studio: &Result<Studio, Missing>) -> Store {
 }
 
 fn system_lang() -> Lang {
-    // SAFETY: takes no arguments and cannot fail
-    let id = unsafe { GetUserDefaultUILanguage() };
-    if id & 0x3ff == 0x07 { Lang::De } else { Lang::En }
+    platform::system_lang()
 }
 
 /// A crash must not make the window vanish without a word.
@@ -556,10 +583,7 @@ fn report_crashes() {
             "Bambu Access has run into an error and must close. Unsaved changes are lost.\n\nTechnical details:\n{}",
             info
         );
-        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let (text, title) = (wide(&text), wide("Bambu Access"));
-        // SAFETY: both texts are zero-terminated and outlive the call
-        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR | MB_SETFOREGROUND) };
+        platform::fatal_error(&text, "Bambu Access");
         std::process::exit(1);
     }));
 }

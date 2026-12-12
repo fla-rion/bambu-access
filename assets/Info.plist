@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.ui-hater.bambu-access</string>
+
+    <key>CFBundleName</key>
+    <string>BambuAccess</string>
+
+    <key>CFBundleDisplayName</key>
+    <string>Bambu Access</string>
+
+    <key>CFBundleExecutable</key>
+    <string>bambu-access</string>
+
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+
+    <key>CFBundleVersion</key>
+    <string>$(CARGO_PKG_VERSION)</string>
+
+    <key>CFBundleShortVersionString</key>
+    <string>$(CARGO_PKG_VERSION)</string>
+
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+
+    <key>NSHighResolutionCapable</key>
+    <true/>
+
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+
+    <!-- Allow VoiceOver to interact with the app -->
+    <key>NSAccessibilityUsageDescription</key>
+    <string>Bambu Access is designed for keyboard and screen reader use.</string>
+
+    <!-- File type associations -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Bambu Access Project</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>bambuaccess</string></array>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>3D Model</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>stl</string>
+                <string>obj</string>
+                <string>3mf</string>
+                <string>step</string>
+                <string>stp</string>
+            </array>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+        </dict>
+    </array>
+
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
+</dict>
+</plist>

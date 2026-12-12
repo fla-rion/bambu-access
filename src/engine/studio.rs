@@ -1,19 +1,21 @@
 //! Finding Bambu Studio and running its command line.
 
 use super::i18n::{Lang, lang, tr};
+use crate::platform;
 use crate::trf;
 use serde_json::Value;
 use std::ffi::OsString;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use winreg::RegKey;
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const DOWNLOAD_URL: &str = "https://bambulab.com/download/studio";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// An error with everything a person needs to get on: what happened and what to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,16 +51,16 @@ impl Missing {
                 tr("Bambu Studio ist nicht installiert", "Bambu Studio is not installed"),
                 tr(
                     "Dieses Programm braucht Bambu Studio, um Modelle zu slicen. Es wurde auf diesem Computer nicht gefunden.\n\n\
-                     Installiere Bambu Studio, oder wähle die Datei bambu-studio.exe selbst aus, falls es an einem besonderen Ort liegt.",
+                     Installiere Bambu Studio, oder wähle die Programmdatei von Bambu Studio selbst aus, falls es an einem besonderen Ort liegt.",
                     "This program needs Bambu Studio to slice models. It was not found on this computer.\n\n\
-                     Install Bambu Studio, or choose the file bambu-studio.exe yourself if it is in an unusual place.",
+                     Install Bambu Studio, or choose the Bambu Studio executable yourself if it is in an unusual place.",
                 ),
             ),
             Self::WrongPath(p) => Problem::new(
                 tr("Bambu Studio wurde nicht gefunden", "Bambu Studio was not found"),
                 trf!(
-                    "Unter dem eingestellten Pfad gibt es kein Bambu Studio:\n{}\n\nWähle die Datei bambu-studio.exe neu aus, oder lass automatisch suchen. Dafür muss der Pfad auf dem Reiter Optionen leer sein.",
-                    "There is no Bambu Studio at the configured path:\n{}\n\nChoose the file bambu-studio.exe again, or search automatically. For that, the path on the Options tab must be empty.",
+                    "Unter dem eingestellten Pfad gibt es kein Bambu Studio:\n{}\n\nWähle die Programmdatei neu aus, oder lass automatisch suchen. Dafür muss der Pfad auf dem Reiter Optionen leer sein.",
+                    "There is no Bambu Studio at the configured path:\n{}\n\nChoose the executable again, or search automatically. For that, the path on the Options tab must be empty.",
                     p.display()
                 ),
             ),
@@ -78,54 +80,36 @@ impl Missing {
 pub fn detect(custom: Option<&Path>) -> Result<Studio, Missing> {
     match custom.filter(|p| !p.as_os_str().is_empty()) {
         Some(p) => {
-            let exe = if p.is_dir() { p.join("bambu-studio.exe") } else { p.to_path_buf() };
-            let named = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bambu-studio.exe"));
+            let exe_name = studio_exe_name();
+            let exe = if p.is_dir() { p.join(exe_name) } else { p.to_path_buf() };
+            let named = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(exe_name));
             if named && exe.is_file() { check(exe) } else { Err(Missing::WrongPath(p.into())) }
         }
-        None => candidates().into_iter().find(|p| p.is_file()).map_or(Err(Missing::NotInstalled), check),
+        None => platform::studio_candidates().into_iter().find(|p| p.is_file()).map_or(Err(Missing::NotInstalled), check),
     }
+}
+
+fn studio_exe_name() -> &'static str {
+    if cfg!(windows) { "bambu-studio.exe" } else { "bambu-studio" }
 }
 
 fn check(exe: PathBuf) -> Result<Studio, Missing> {
-    let profiles = exe.with_file_name("resources").join("profiles");
+    let profiles = exe
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("resources")
+        .join("profiles");
     if !profiles.is_dir() {
         return Err(Missing::NoProfiles(profiles));
     }
-    let version = installed().into_iter().find(|(p, _)| *p == exe).and_then(|(_, v)| v);
+    let version = platform::studio_installed_version(&exe);
     Ok(Studio { exe, profiles, version })
 }
 
-/// Installed copies according to the Windows list of programs.
-fn installed() -> Vec<(PathBuf, Option<String>)> {
-    const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-    let mut out = Vec::new();
-    for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
-        let Ok(list) = RegKey::predef(hive).open_subkey_with_flags(KEY, KEY_READ | KEY_WOW64_64KEY) else { continue };
-        for sub in list.enum_keys().flatten().filter_map(|k| list.open_subkey(k).ok()) {
-            let get = |n: &str| sub.get_value::<String, _>(n).unwrap_or_default();
-            if get("DisplayName").starts_with("Bambu Studio") {
-                let icon = get("DisplayIcon");
-                let exe = PathBuf::from(icon.trim_matches('"').split(".exe").next().unwrap_or("").to_string() + ".exe");
-                out.push((exe, Some(get("DisplayVersion")).filter(|v| !v.is_empty())));
-            }
-        }
-    }
-    out
-}
-
-fn candidates() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = installed().into_iter().map(|(p, _)| p).collect();
-    for (var, sub) in [("ProgramFiles", ""), ("ProgramW6432", ""), ("LOCALAPPDATA", "Programs")] {
-        if let Some(d) = std::env::var_os(var) {
-            out.push(Path::new(&d).join(sub).join("Bambu Studio").join("bambu-studio.exe"));
-        }
-    }
-    out
-}
-
-/// %APPDATA%\BambuStudio with the user's own profiles.
+/// %APPDATA%\BambuStudio (Windows) or ~/Library/Application Support/BambuStudio (macOS)
+/// with the user's own profiles.
 pub fn data_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| Path::new(&d).join("BambuStudio")).filter(|d| d.is_dir())
+    platform::studio_data_dir()
 }
 
 #[derive(Debug)]
@@ -153,24 +137,16 @@ pub fn wait(mut child: Child, cancel: &AtomicBool) -> Result<ExitStatus, RunErro
 /// Runs the command line and waits. `out` is the folder that receives `result.json`.
 pub fn run(studio: &Studio, args: &[OsString], out: &Path, cancel: &AtomicBool) -> Result<Value, RunError> {
     let _ = std::fs::remove_file(out.join("result.json"));
-    let child = Command::new(&studio.exe)
-        .args(args)
-        .current_dir(out)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| {
-            RunError::Failed(Problem::new(
-                tr("Bambu Studio lässt sich nicht starten", "Bambu Studio cannot be started"),
-                trf!(
-                    "Windows meldet: {}\n\nPrüfe den Pfad auf dem Reiter Optionen.",
-                    "Windows says: {}\n\nCheck the path on the Options tab.",
-                    e
-                ),
-            ))
-        })?;
+    let mut cmd = Command::new(&studio.exe);
+    cmd.args(args).current_dir(out).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let child = cmd.spawn().map_err(|e| {
+        RunError::Failed(Problem::new(
+            tr("Bambu Studio lässt sich nicht starten", "Bambu Studio cannot be started"),
+            platform::spawn_error_detail(&e),
+        ))
+    })?;
     let status = wait(child, cancel)?;
     let result: Option<Value> =
         std::fs::read_to_string(out.join("result.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
@@ -205,7 +181,7 @@ const ERRORS: &[(&str, &str, &str)] = &[
     ("The selected printer is not supported", "Der gewählte Drucker wird für diese 3MF-Datei nicht unterstützt.", "Use the settings stored in the 3MF file."),
     ("The selected printer is not compatible with the 3mf", "Die 3MF-Datei passt nicht zum gewählten Drucker. Verwende die Einstellungen aus der Datei.", "Use the settings stored in the 3MF file."),
     ("The selected printer is not compatible with the process", "Das Druckprofil passt nicht zum gewählten Drucker. Wähle auf dem Reiter Druckprofil ein anderes.", "Choose another profile on the Print profile tab."),
-    ("Invalid parameter value(s)", "Die 3MF-Datei enthält ungültige Einstellungen.", "Switch off “Use settings from the 3MF file”."),
+    ("Invalid parameter value(s)", "Die 3MF-Datei enthält ungültige Einstellungen.", "Switch off \"Use settings from the 3MF file\"."),
     ("post_process is not supported", "Nachbearbeitungsskripte können hier nicht ausgeführt werden. Entferne sie aus dem Druckprofil.", "Remove them from the print profile."),
     ("The selected printer's bed size", "Das Druckbett des gewählten Druckers ist kleiner als im Profil vorgesehen.", "Choose a matching profile."),
     ("An error occurred when auto-arranging", "Die Modelle passen nicht auf die Druckplatte. Verkleinere sie, verringere die Anzahl, oder verteile sie auf mehrere Platten.", "Make the models smaller, reduce the copies, or use more plates."),
@@ -217,7 +193,7 @@ const ERRORS: &[(&str, &str, &str)] = &[
     ("Slicing time of a certain plate", "Das Slicen dauert zu lange. Vereinfache das Modell oder wähle eine größere Schichthöhe.", ""),
     ("Filaments are not compatible with the plate type", "Das Filament ist für den gewählten Druckplattentyp nicht geeignet. Wähle auf dem Reiter Drucker und Filament eine andere Druckplatte.", "Choose another plate type on the Printer and filament tab."),
     ("The temperature difference", "Die Filamente brauchen zu unterschiedliche Temperaturen. Drucke sie nicht auf derselben Platte.", "Do not print them on the same plate."),
-    ("Object conflicts were detected when using print-by-object", "Beim Drucken nach Objekt würden sich Druckkopf und Modelle berühren. Vergrößere den Abstand, oder stelle die Druckreihenfolge auf „Nach Schicht“.", "Increase the distance, or set the print sequence to “By layer”."),
+    ("Object conflicts were detected when using print-by-object", "Beim Drucken nach Objekt würden sich Druckkopf und Modelle berühren. Vergrößere den Abstand, oder stelle die Druckreihenfolge auf \u{201e}Nach Schicht\u{201c}.", "Increase the distance, or set the print sequence to \"By layer\"."),
     ("Object conflicts were detected", "Modelle überschneiden sich. Schalte das automatische Anordnen ein, oder ändere die Positionen.", "Switch on automatic arranging, or change the positions."),
     ("Some slicing parameters cannot work with Spiral Vase", "Der Vasenmodus verträgt sich nicht mit anderen Einstellungen. Er braucht eine Wand, keine Füllung und keine Stützen.", "It needs one wall, no infill and no supports."),
     ("Some filaments cannot be mapped", "Ein Filament kann keiner Düse des Druckers zugeordnet werden.", "Choose another filament."),
@@ -253,12 +229,22 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
     fn missing_installation_is_explained() {
         let e = detect(Some(Path::new(r"C:\gibt es nicht\bambu-studio.exe"))).unwrap_err();
         assert!(matches!(e, Missing::WrongPath(_)));
         assert!(e.problem().text.contains("gibt es nicht"));
         // some other program must not be started as if it were the slicer
         assert!(detect(Some(Path::new(r"C:\Windows\System32\notepad.exe"))).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn missing_installation_is_explained() {
+        let e = detect(Some(Path::new("/gibt-es-nicht/bambu-studio"))).unwrap_err();
+        assert!(matches!(e, Missing::WrongPath(_)));
+        assert!(e.problem().text.contains("gibt-es-nicht"));
+        assert!(detect(Some(Path::new("/bin/sh"))).is_err());
     }
 
     #[test]

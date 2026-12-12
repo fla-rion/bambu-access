@@ -1,0 +1,311 @@
+//! "Sign in with Thingiverse" through the browser — implicit OAuth flow.
+//!
+//! Adapted from TV-Blind (https://github.com/garo-pro/tvb), MIT licence.
+//! Uses port 47824 (one above TV-Blind's 47823) so both apps can coexist.
+//!
+//! The client ID must be set at build time via BAMBU_ACCESS_THINGIVERSE_CLIENT_ID.
+//! Without it, only manual token paste is available.
+
+use std::fmt::Write as _;
+use std::hash::{BuildHasher, Hasher};
+use std::collections::hash_map::RandomState;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use super::api::{ApiError, Client};
+
+pub const CALLBACK_PORT: u16 = 47824;
+const AUTHORIZE_URL: &str = "https://www.thingiverse.com/login/oauth/authorize";
+const TOKENINFO_URL: &str = "https://www.thingiverse.com/login/oauth/tokeninfo";
+
+/// Baked in at build time (`BAMBU_ACCESS_THINGIVERSE_CLIENT_ID` env var).
+/// If `None`, only manual token paste is available.
+pub fn client_id() -> Option<&'static str> {
+    option_env!("BAMBU_ACCESS_THINGIVERSE_CLIENT_ID").map(str::trim).filter(|s| !s.is_empty())
+}
+
+pub fn redirect_uri() -> String {
+    format!("http://127.0.0.1:{CALLBACK_PORT}/callback")
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SignInError {
+    #[error("Browser-Anmeldung ist in dieser Version nicht eingerichtet. Füge deinen API-Token manuell ein. / Browser sign-in is not set up. Paste your API token manually.")]
+    NotConfigured,
+    #[error("Port {CALLBACK_PORT} ist belegt: {0}")]
+    PortInUse(io::Error),
+    #[error("Browser konnte nicht geöffnet werden: {0} / Could not open browser: {0}")]
+    Browser(String),
+    #[error("Zeitüberschreitung. Versuche es erneut. / Timed out. Try again.")]
+    TimedOut,
+    #[error("Abgebrochen. / Cancelled.")]
+    Canceled,
+    #[error("Zugriff wurde nicht gewährt: {0} / Access was not granted: {0}")]
+    Denied(String),
+    #[error("Token gehört einer anderen App. / Token belongs to another app.")]
+    WrongApp,
+    #[error("Token konnte nicht geprüft werden: {0} / Token check failed: {0}")]
+    Api(#[from] ApiError),
+}
+
+pub struct SignedIn {
+    pub token: String,
+    pub user_name: Option<String>,
+}
+
+/// Full OAuth flow. Blocks; call from a worker thread.
+pub fn sign_in(cancel: &AtomicBool, timeout: Duration) -> Result<SignedIn, SignInError> {
+    let client_id = client_id().ok_or(SignInError::NotConfigured)?;
+    let listener = bind_with_retry()?;
+    listener.set_nonblocking(true).map_err(SignInError::PortInUse)?;
+
+    let state = random_state();
+    let url = format!(
+        "{AUTHORIZE_URL}?client_id={}&redirect_uri={}&response_type=token&state={state}",
+        encode(client_id),
+        encode(&redirect_uri()),
+    );
+    // Open browser — platform-specific
+    open_browser(&url)?;
+
+    let token = wait_for_token(&listener, &state, cancel, timeout)?;
+    drop(listener);
+    check_audience(&token, client_id)?;
+    let user_name = Client::new(token.clone()).me().ok().and_then(|u| u.display_name());
+    Ok(SignedIn { token, user_name })
+}
+
+fn open_browser(url: &str) -> Result<(), SignInError> {
+    #[cfg(windows)]
+    {
+        crate::ui::widgets::shell_open(url, "");
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| SignInError::Browser(e.to_string()))
+    }
+}
+
+fn bind_with_retry() -> Result<TcpListener, SignInError> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match TcpListener::bind(("127.0.0.1", CALLBACK_PORT)) {
+            Ok(l) => return Ok(l),
+            Err(e) if Instant::now() >= deadline => return Err(SignInError::PortInUse(e)),
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+fn wait_for_token(
+    listener: &TcpListener,
+    state: &str,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<String, SignInError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cancel.load(Ordering::SeqCst) { return Err(SignInError::Canceled); }
+        if Instant::now() >= deadline { return Err(SignInError::TimedOut); }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if let Ok(Some(r)) = handle(stream, state) { return r; }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(100)),
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+struct Request { method: String, path: String, query: String, body: String }
+
+fn read_request(stream: &TcpStream) -> io::Result<Request> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(stream.take(16 * 1024));
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let mut parts = line.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_string();
+    let target = parts.next().unwrap_or_default();
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let (path, query) = (path.to_string(), query.to_string());
+    let mut content_length = 0usize;
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header)? == 0 || header.trim().is_empty() { break; }
+        if let Some((k, v)) = header.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().unwrap_or(0).min(8 * 1024);
+            }
+        }
+    }
+    let mut body = vec![0; content_length];
+    reader.read_exact(&mut body)?;
+    Ok(Request { method, path, query, body: String::from_utf8_lossy(&body).into_owned() })
+}
+
+fn handle(mut stream: TcpStream, state: &str) -> io::Result<Option<Result<String, SignInError>>> {
+    let req = read_request(&stream)?;
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/callback") => {
+            let q = parse_form(&req.query);
+            if let Some(err) = get(&q, "error") {
+                let why = get(&q, "error_description").unwrap_or(err).to_string();
+                respond(&mut stream, 200, &page("Sign-in failed", &format!("{why}. Return to Bambu Access.")))?;
+                return Ok(Some(Err(SignInError::Denied(why))));
+            }
+            respond(&mut stream, 200, CALLBACK_PAGE)?;
+            Ok(None)
+        }
+        ("POST", "/token") => {
+            let f = parse_form(&req.body);
+            let outcome = match (get(&f, "access_token"), get(&f, "state"), get(&f, "error")) {
+                (_, _, Some(err)) => Err(SignInError::Denied(err.to_string())),
+                (Some(_), Some(s), _) if s != state => Err(SignInError::Denied("state mismatch".into())),
+                (Some(t), _, _) => Ok(t.to_string()),
+                (None, _, _) => Err(SignInError::Denied("no token in reply".into())),
+            };
+            let text = if outcome.is_ok() { "ok" } else { "error" };
+            respond_plain(&mut stream, text)?;
+            Ok(Some(outcome))
+        }
+        _ => { respond(&mut stream, 404, &page("Not found", "Nothing here."))?; Ok(None) }
+    }
+}
+
+fn respond(stream: &mut TcpStream, status: u16, html: &str) -> io::Result<()> {
+    let reason = if status == 200 { "OK" } else { "Not Found" };
+    write!(
+        stream,
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\n\
+         Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{html}",
+        html.len()
+    )?;
+    stream.flush()
+}
+
+fn respond_plain(stream: &mut TcpStream, text: &str) -> io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\
+         Cache-Control: no-store\r\nConnection: close\r\n\r\n{text}",
+        text.len()
+    )?;
+    stream.flush()
+}
+
+fn page(title: &str, message: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title></head>\
+         <body><main><h1>{title}</h1><p>{message}</p></main></body></html>"
+    )
+}
+
+const CALLBACK_PAGE: &str = r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Bambu Access sign-in</title></head>
+<body><main><h1 id="msg" role="status">Finishing sign-in...</h1></main>
+<script>
+var frag = location.hash.replace(/^#/, "");
+history.replaceState(null, "", "/callback");
+var msg = document.getElementById("msg");
+function done(text) { msg.textContent = text; document.title = text; }
+if (!frag) {
+  done("No token received. Return to Bambu Access and try again.");
+} else {
+  fetch("/token", { method: "POST", body: frag, headers: {"Content-Type": "application/x-www-form-urlencoded"} })
+    .then(function(r) { return r.text(); })
+    .then(function(t) {
+      done(t === "ok" ? "Signed in. Close this tab and return to Bambu Access."
+                      : "Sign-in failed. Return to Bambu Access and try again.");
+    })
+    .catch(function() { done("Could not reach Bambu Access. Is it still running?"); });
+}
+</script></body></html>"#;
+
+fn check_audience(token: &str, client_id: &str) -> Result<(), SignInError> {
+    let mut resp = super::api::agent(Some(Duration::from_secs(30)))
+        .post(TOKENINFO_URL)
+        .send_form([("access_token", token)])
+        .map_err(ApiError::from)?;
+    if super::api::is_challenge(&resp) { return Err(ApiError::Blocked.into()); }
+    let status = resp.status().as_u16();
+    let text = resp.body_mut().read_to_string().map_err(ApiError::from)?;
+    super::api::check_status(status, || text.clone())?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| ApiError::Decode(e.to_string()))?;
+    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+        return Err(SignInError::Denied(err.to_string()));
+    }
+    let audience = match v.get("audience") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    if audience == client_id { Ok(()) } else { Err(SignInError::WrongApp) }
+}
+
+fn random_state() -> String {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let mut out = String::with_capacity(32);
+    for i in 0..2u8 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u128(nanos);
+        h.write_u8(i);
+        let _ = write!(out, "{:016x}", h.finish());
+    }
+    out
+}
+
+fn encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => { let _ = write!(out, "%{b:02X}"); }
+        }
+    }
+    out
+}
+
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+                match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    Some(b) => { out.push(b); i += 2; }
+                    None => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_form(s: &str) -> Vec<(String, String)> {
+    s.split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (decode(k), decode(v))
+        })
+        .collect()
+}
+
+fn get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty())
+}

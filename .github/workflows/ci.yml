@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  build-windows:
+    name: Build (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Install MinGW and CMake
+        run: |
+          choco install mingw cmake --no-progress -y
+          echo "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin" >> $env:GITHUB_PATH
+
+      - name: Fetch libclang (wxdragon requirement)
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+
+      - name: Build
+        run: cargo build --release --target x86_64-pc-windows-gnu
+
+      - name: Run unit tests
+        run: cargo test --release --lib
+
+  build-macos:
+    name: Build (macOS)
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install build dependencies
+        run: brew install cmake llvm
+
+      - name: Build
+        env:
+          LIBCLANG_PATH: ${{ steps.llvm.outputs.prefix }}/lib
+        run: |
+          export LIBCLANG_PATH="$(brew --prefix llvm)/lib"
+          export PATH="$(brew --prefix llvm)/bin:$PATH"
+          cargo build --release --target ${{ matrix.target }}
+
+      - name: Run unit tests
+        run: |
+          export LIBCLANG_PATH="$(brew --prefix llvm)/lib"
+          export PATH="$(brew --prefix llvm)/bin:$PATH"
+          cargo test --release --lib --target ${{ matrix.target }}

@@ -1,5 +1,6 @@
 //! Options of this program, and what it can learn from Bambu Studio.
 
+use crate::platform;
 use super::i18n::Lang;
 use super::presets::{Store, Values};
 use super::project::{MAX_FILAMENTS, Project, Slot};
@@ -17,21 +18,24 @@ pub struct Config {
     pub level: u8,
     /// Printer, profiles and filaments of the last session, without models.
     pub last: Option<Project>,
+    /// Thingiverse API token (stored in config.json; not a password but
+    /// grants full API access to the user's account).
+    pub thingiverse_token: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        let docs = std::env::var_os("USERPROFILE").map(|p| Path::new(&p).join("Documents")).unwrap_or_default();
-        Self { lang: None, studio_path: String::new(), output_dir: docs.join("Bambu Access"), level: 0, last: None }
+        let docs = platform::documents_dir();
+        Self { lang: None, studio_path: String::new(), output_dir: docs.join("Bambu Access"), level: 0, last: None, thingiverse_token: None }
     }
 }
 
-/// %APPDATA%\BambuAccess, or the folder in BAMBU_ACCESS_DATA for tests.
+/// Per-platform app data directory, or the folder in BAMBU_ACCESS_DATA for tests.
 pub fn dir() -> PathBuf {
     if let Some(d) = std::env::var_os("BAMBU_ACCESS_DATA") {
         return d.into();
     }
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("BambuAccess")
+    platform::app_data_dir()
 }
 
 impl Config {

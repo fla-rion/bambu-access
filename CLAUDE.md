@@ -2,11 +2,13 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Bambu Access is an accessible (screen reader and keyboard first), bilingual German/English Windows front end for Bambu Studio, written in Rust with native wxWidgets controls (`wxdragon`). It does not slice itself: it drives the command line of the installed `bambu-studio.exe`.
+Bambu Access is an accessible (screen reader and keyboard first), bilingual German/English front end for Bambu Studio, written in Rust with native wxWidgets controls (`wxdragon`). It does not slice itself: it drives the command line of the installed Bambu Studio. Supported on Windows and macOS.
 
 ## Commands
 
-Windows only. Needs Rust with `x86_64-pc-windows-gnu`, MinGW-w64 (`gcc`) and CMake in the `PATH`.
+### Windows
+
+Needs Rust with `x86_64-pc-windows-gnu`, MinGW-w64 (`gcc`) and CMake in the `PATH`.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1     # once: fetches libclang into tools\libclang
@@ -17,10 +19,23 @@ cargo test --release --test studio filament_change_at_height   # one integration
 cargo clippy --release --all-targets
 ```
 
+### macOS
+
+Needs Xcode Command Line Tools, Homebrew, and Rust via rustup.
+
+```bash
+bash scripts/setup-macos.sh                     # once: installs cmake, llvm, adds Rust targets
+export LIBCLANG_PATH="$(brew --prefix llvm)/lib"
+export PATH="$(brew --prefix llvm)/bin:$PATH"
+cargo build --release --target aarch64-apple-darwin   # Apple Silicon
+cargo build --release --target x86_64-apple-darwin    # Intel
+cargo test --release --lib
+```
+
 - Always use `--release`. wxWidgets is compiled separately per profile, so a debug build costs many extra minutes.
 - Do not run `cargo fmt`: the code is hand-formatted with long lines and there is no rustfmt config, so it would rewrite every file. Clippy's remaining warnings are known and stylistic.
-- `tests/studio.rs` slices with the installed Bambu Studio and silently skips if it is missing (look for `skipped:` with `--nocapture`). It leaves folders `%TEMP%\bambu-access-test-*` behind.
-- Set `BAMBU_ACCESS_DATA` to a scratch folder when running the app for a test. Otherwise it reads and writes the user's `%APPDATA%\BambuAccess`.
+- `tests/studio.rs` slices with the installed Bambu Studio and silently skips if it is missing (look for `skipped:` with `--nocapture`). It leaves folders `%TEMP%\bambu-access-test-*` (Windows) or `/tmp/bambu-access-test-*` (macOS) behind.
+- Set `BAMBU_ACCESS_DATA` to a scratch folder when running the app for a test. Otherwise it reads and writes `%APPDATA%\BambuAccess` (Windows) or `~/Library/Application Support/BambuAccess` (macOS).
 - Files passed as arguments to the exe are opened at start.
 - `dist\` (git-ignored) holds the hand-copied exe and README for users.
 
@@ -44,13 +59,15 @@ cargo clippy --release --all-targets
 
 - Every user-visible text is written in both languages at the place of use: `tr("Modelle", "Models")`, or `trf!` with placeholders. German texts say "du", "Strg" and "Umschalt"; menu accelerators must stay `Ctrl`/`Shift` for the wxWidgets parser.
 - Create controls only through `widgets::Form`, which demands a label and sets the accessible name. Use `relabel` when a label changes later, and `Form::reading` (a read-only text field reachable with Tab) for longer text.
-- Use `widgets::dialog` for own dialogs. It pushes its own status line, which `announce()` needs: NVDA only accepts live region events from the foreground window.
+- Use `widgets::dialog` for own dialogs. It pushes its own status line, which `announce()` needs: NVDA (Windows) only accepts live region events from the foreground window. On macOS, `platform::announce_live_region` is a stub pending a VoiceOver NSAccessibility implementation.
 - Windows keeps Enter away from list boxes, so it is caught with `on_char_hook`. That hook reacts only to real key presses, not to posted messages.
 - Wrong numbers are explained and replaced by the last valid value when the field is left (`Number`, `SettingsView::take_text`). Numbers accept comma and point (`i18n::parse_num`).
 - For an automated check of names use MSAA or native UIA. The managed .NET `AutomationElement` API makes names of empty fields appear to be missing.
 
 ## Build details
 
-- `build.rs` embeds the manifest (common controls v6, DPI; wxWidgets warns at start without it) and links libstdc++ and winpthread statically. After changes to linking, check with `objdump -p` that the exe does not import `libstdc++-6.dll`, or it will not start without MinGW.
-- `%APPDATA%\BambuStudio\BambuStudio.conf` contains the printer's access code. `config::from_studio` reads only its `presets` part; keep it that way and never print the file.
+- `build.rs` embeds the Windows manifest (common controls v6, DPI) and links libstdc++/winpthread statically for Windows-GNU targets. After linking changes on Windows, check with `objdump -p` that the exe does not import `libstdc++-6.dll`.
+- Platform-specific code lives in `src/platform/`: `windows.rs` and `macos.rs` each implement `system_lang`, `fatal_error`, `announce_live_region`, `studio_candidates`, `studio_data_dir`, `app_data_dir`, `documents_dir`, `spawn_error_detail`.
+- STEP file support (`src/engine/step.rs`) is Windows-only; it uses OpenCASCADE DLLs shipped with Bambu Studio.
+- `%APPDATA%\BambuStudio\BambuStudio.conf` (Windows) or `~/Library/Application Support/BambuStudio/BambuStudio.conf` (macOS) contains the printer's access code. `config::from_studio` reads only its `presets` part; keep it that way and never print the file.
 - License is AGPL-3.0-only because setting names and descriptions come from Bambu Studio.
