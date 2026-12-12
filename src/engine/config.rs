@@ -21,12 +21,13 @@ pub struct Config {
     /// Thingiverse API token (stored in config.json; not a password but
     /// grants full API access to the user's account).
     pub thingiverse_token: Option<String>,
+    pub printables_token: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         let docs = platform::documents_dir();
-        Self { lang: None, studio_path: String::new(), output_dir: docs.join("Bambu Access"), level: 0, last: None, thingiverse_token: None }
+        Self { lang: None, studio_path: String::new(), output_dir: docs.join("Bambu Access"), level: 0, last: None, thingiverse_token: None, printables_token: None }
     }
 }
 
