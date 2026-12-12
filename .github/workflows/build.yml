@@ -161,17 +161,26 @@ jobs:
       - name: Sign with minisign
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_VERSION: "2.0.1"
+          MINISIGN_SHA256: a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
         run: |
           if [ -z "$MINISIGN_SECRET_KEY" ]; then
             echo "::warning::MINISIGN_SECRET_KEY is not set. The files stay unsigned and the updater will refuse them."
             exit 0
           fi
-          sudo apt-get update -q && sudo apt-get install -y -q minisign
+          # The key is a minisign 2 key (SLH-DSA). Ubuntu only has 0.x, which cannot read it.
+          curl -fsSL -o "$RUNNER_TEMP/minisign.tar.gz" "https://github.com/jedisct1/minisign/releases/download/$MINISIGN_VERSION/minisign-$MINISIGN_VERSION-linux.tar.gz"
+          echo "$MINISIGN_SHA256  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP"
+          minisign="$RUNNER_TEMP/minisign-linux/x86_64/minisign"
           umask 077
-          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" | tr -d '\r' > "$RUNNER_TEMP/minisign.key"
           cd files
           for f in bambu-access.zip bambu-access.dmg; do
-            minisign -S -s "$RUNNER_TEMP/minisign.key" -m "$f" -t "Bambu Access ${{ inputs.channel }} $GITHUB_SHA"
+            # minisign 2 would write .minisig2, but the updater looks for .minisig
+            "$minisign" -S -s "$RUNNER_TEMP/minisign.key" -m "$f" -x "$f.minisig" -t "Bambu Access ${{ inputs.channel }} $GITHUB_SHA"
+            # the key built into the program must accept the signature, or no update would install
+            "$minisign" -V -P "$BAMBU_ACCESS_PUBKEY" -m "$f" -x "$f.minisig"
           done
           rm -f "$RUNNER_TEMP/minisign.key"
           ls -l

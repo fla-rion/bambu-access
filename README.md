@@ -56,7 +56,7 @@ Der erste Bau übersetzt wxWidgets und dauert einige Minuten. Die Tests in `test
 
 ## Versionen veröffentlichen
 
-Einmalig einen Signaturschlüssel ohne Passwort erzeugen (`minisign -G -W -p minisign.pub -s minisign.key`). Dann im Repository unter Settings, Secrets and variables, Actions:
+Einmalig einen Signaturschlüssel ohne Passwort erzeugen (minisign 2 oder neuer, `minisign -G -W -p minisign.pub -s minisign.key`). Dann im Repository unter Settings, Secrets and variables, Actions:
 
 - Secret `MINISIGN_SECRET_KEY`: der ganze Inhalt von `minisign.key`.
 - Variable `MINISIGN_PUBLIC_KEY`: die zweite Zeile von `minisign.pub`.
@@ -64,7 +64,7 @@ Einmalig einen Signaturschlüssel ohne Passwort erzeugen (`minisign -G -W -p min
 Den geheimen Schlüssel nie ins Repository legen. Ohne öffentlichen Schlüssel baut das Programm ohne Updater.
 
 - **Dev:** Jeder Push auf `master` baut neu und ersetzt die Vorabversion `latest` (`.github/workflows/dev.yml`).
-- **Stabil:** Ein Tag wie `v0.2.0` baut, signiert und veröffentlicht eine Version (`.github/workflows/release.yml`). Ein Tag mit Bindestrich, etwa `v0.2.0-beta.1`, wird zur Vorabversion.
+- **Stabil:** Ein Tag wie `v1.1.0` baut, signiert und veröffentlicht eine Version (`.github/workflows/release.yml`). Ein Tag mit Bindestrich, etwa `v1.1.0-beta.1`, wird zur Vorabversion.
 
 Jede Version enthält `bambu-access.zip` (Windows) und `bambu-access.dmg` (macOS), jeweils mit `.minisig` daneben. Die Namen müssen so bleiben.
 
