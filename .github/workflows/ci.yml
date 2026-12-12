@@ -15,22 +15,20 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-gnu
+          targets: x86_64-pc-windows-msvc
 
-      - name: Install MinGW and CMake
-        run: |
-          choco install mingw cmake --no-progress -y
-          echo "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin" >> $env:GITHUB_PATH
+      - name: Install CMake
+        run: choco install cmake --no-progress -y
 
       - name: Fetch libclang (wxdragon requirement)
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 
       - name: Build
-        run: cargo build --release --target x86_64-pc-windows-gnu
+        run: cargo build --release --target x86_64-pc-windows-msvc
 
       - name: Run unit tests
-        run: cargo test --release --lib
+        run: cargo test --release --lib --target x86_64-pc-windows-msvc
 
   build-macos:
     name: Build (macOS)
