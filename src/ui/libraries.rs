@@ -57,6 +57,7 @@ pub struct LibrariesPage {
     open_details: Button,
     load_more: Button,
     tv_sign_out: Button,
+    tv_publish: Button,
     p_publish: Button,
     // state
     state: Rc<RefCell<PageState>>,
@@ -123,6 +124,7 @@ impl LibrariesPage {
         let open_details = btn_row.button(tr("Details öffnen", "Open details"));
         let load_more = btn_row.button(tr("Mehr laden", "Load more"));
         let tv_sign_out = btn_row.button(tr("Abmelden (Thingiverse)", "Sign out (Thingiverse)"));
+        let tv_publish = btn_row.button(tr("Auf Thingiverse veröffentlichen…", "Publish on Thingiverse…"));
         let p_publish = btn_row.button(tr("Auf Printables veröffentlichen…", "Publish on Printables…"));
 
         let state: Rc<RefCell<PageState>> = Rc::new(RefCell::new(PageState::default()));
@@ -147,6 +149,7 @@ impl LibrariesPage {
             open_details,
             load_more,
             tv_sign_out,
+            tv_publish,
             p_publish,
             state: state.clone(),
             filling: filling.clone(),
@@ -198,6 +201,7 @@ impl LibrariesPage {
             announce(tr("Abgemeldet.", "Signed out."));
         });
 
+        tv_publish.on_click(move |_| { shell_open("https://www.thingiverse.com/thing:add", ""); });
         p_publish.on_click(move |_| { shell_open("https://www.printables.com/upload", ""); });
 
         let c = v.clone();
@@ -360,6 +364,7 @@ impl LibrariesPage {
         self.load_more.show(has_more);
         self.open_details.show(has_results);
         self.open_details.enable(self.results.get_selection().is_some());
+        self.tv_publish.show(src == Source::Thingiverse && tv_signed_in);
         self.p_publish.show(src == Source::Printables && p_signed_in);
         self.content.layout();
         self.form.layout();
