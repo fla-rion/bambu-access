@@ -1,0 +1,205 @@
+# German texts of the ship-shape updater dialogs used by Bambu Access.
+# After editing, compile with: msgfmt --check -o locale/de/LC_MESSAGES/bambu-access.mo po/de.po
+msgid ""
+msgstr ""
+"Project-Id-Version: bambu-access\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "%s Update"
+msgstr "Update für %s"
+
+msgid "%s will quit and open the update's disk image. Drag the new version into Applications to finish installing."
+msgstr "%s wird beendet und öffnet das Festplattenabbild des Updates. Zieh die neue Version in den Ordner Programme, um die Installation abzuschließen."
+
+msgid "&No"
+msgstr "&Nein"
+
+msgid "&Yes"
+msgstr "&Ja"
+
+msgid "A new version of %s is available. Here's what's new:"
+msgstr "Eine neue Version von %s ist verfügbar. Das ist neu:"
+
+msgid "Application signature verification failed"
+msgstr "Die Signatur des Programms konnte nicht bestätigt werden"
+
+msgid "Application update failed"
+msgstr "Das Update des Programms ist fehlgeschlagen"
+
+msgid "Could not determine a cache directory: neither XDG_CACHE_HOME nor HOME is set"
+msgstr "Kein Cache-Ordner gefunden: Weder XDG_CACHE_HOME noch HOME ist gesetzt"
+
+msgid "Could not determine the update log directory."
+msgstr "Der Ordner für das Update-Protokoll wurde nicht gefunden."
+
+msgid "Could not install the update. The previous version was restored."
+msgstr "Das Update ließ sich nicht installieren. Die vorige Version wurde wiederhergestellt."
+
+msgid "Could not move the current application. The current app was kept."
+msgstr "Das laufende Programm ließ sich nicht verschieben. Es bleibt, wie es ist."
+
+msgid "Could not reach the update server. Check your internet connection and try again."
+msgstr "Der Update-Server ist nicht erreichbar. Prüfe deine Internetverbindung und versuch es noch einmal."
+
+msgid "Could not restore the previous version. Recover it from:"
+msgstr "Die vorige Version ließ sich nicht wiederherstellen. Du findest sie hier:"
+
+msgid "Current version is not a valid semver."
+msgstr "Die laufende Version ist keine gültige Versionsnummer."
+
+msgid "Downloading update..."
+msgstr "Update wird heruntergeladen…"
+
+msgid "Error"
+msgstr "Fehler"
+
+msgid "Failed to create cache directory"
+msgstr "Der Cache-Ordner ließ sich nicht anlegen"
+
+msgid "Failed to create file"
+msgstr "Die Datei ließ sich nicht anlegen"
+
+msgid "Failed to create private download directory"
+msgstr "Der Download-Ordner ließ sich nicht anlegen"
+
+msgid "Failed to determine exe path"
+msgstr "Der Pfad des Programms wurde nicht gefunden"
+
+msgid "Failed to get current exe path"
+msgstr "Der Pfad des laufenden Programms wurde nicht gefunden"
+
+msgid "Failed to get exe directory"
+msgstr "Der Ordner des Programms wurde nicht gefunden"
+
+msgid "Failed to launch update helper"
+msgstr "Das Update-Hilfsprogramm ließ sich nicht starten"
+
+msgid "Failed to launch update script"
+msgstr "Das Update-Skript ließ sich nicht starten"
+
+msgid "Failed to mount disk image"
+msgstr "Das Festplattenabbild ließ sich nicht einbinden"
+
+msgid "Failed to open disk image"
+msgstr "Das Festplattenabbild ließ sich nicht öffnen"
+
+msgid "Failed to parse release JSON"
+msgstr "Die Antwort von GitHub ließ sich nicht lesen"
+
+msgid "Failed to read file for verification"
+msgstr "Die Datei ließ sich zum Prüfen nicht lesen"
+
+msgid "Failed to read signature"
+msgstr "Die Signatur ließ sich nicht lesen"
+
+msgid "Failed to rename verified file"
+msgstr "Die geprüfte Datei ließ sich nicht umbenennen"
+
+msgid "Failed to stage the application"
+msgstr "Das neue Programm ließ sich nicht bereitstellen"
+
+msgid "Failed to start installation"
+msgstr "Die Installation ließ sich nicht starten"
+
+msgid "Failed to unmount disk image"
+msgstr "Das Festplattenabbild ließ sich nicht auswerfen"
+
+msgid "Failed to write file"
+msgstr "Die Datei ließ sich nicht schreiben"
+
+msgid "Info"
+msgstr "Hinweis"
+
+msgid "Invalid application executable"
+msgstr "Ungültige Programmdatei"
+
+msgid "Invalid application executable."
+msgstr "Ungültige Programmdatei."
+
+msgid "Invalid application metadata"
+msgstr "Ungültige Programmangaben"
+
+msgid "Invalid public key"
+msgstr "Ungültiger öffentlicher Schlüssel"
+
+msgid "Invalid signature"
+msgstr "Ungültige Signatur"
+
+msgid "Latest release does not include downloadable assets."
+msgstr "Die neueste Version enthält keine Dateien zum Herunterladen."
+
+msgid "Latest release tag is not a valid semver."
+msgstr "Die neueste Version hat keine gültige Versionsnummer."
+
+msgid "Log:"
+msgstr "Protokoll:"
+
+msgid "No release has a valid semver tag."
+msgstr "Keine Version hat eine gültige Versionsnummer."
+
+msgid "No release notes provided."
+msgstr "Zu dieser Version gibt es keine Beschreibung."
+
+msgid "No updates available."
+msgstr "Du hast schon die neueste Version."
+
+msgid "No updates available. Latest version: %s"
+msgstr "Du hast schon die neueste Version. Neueste Version: %s"
+
+msgid "Not running from an AppImage; cannot self-update."
+msgstr "Das Programm läuft nicht aus einem AppImage und kann sich nicht selbst aktualisieren."
+
+msgid "Preparing update..."
+msgstr "Update wird vorbereitet…"
+
+msgid "Security Error"
+msgstr "Sicherheitsfehler"
+
+msgid "Security verification failed. The update might have been tampered with: %s"
+msgstr "Die Sicherheitsprüfung ist fehlgeschlagen. Das Update wurde vielleicht verändert: %s"
+
+msgid "Signature verification failed"
+msgstr "Die Signatur stimmt nicht"
+
+msgid "The application did not quit within 60 seconds. The current app was kept."
+msgstr "Das Programm hat sich nicht innerhalb von 60 Sekunden beendet. Es bleibt, wie es ist."
+
+msgid "The disk image must contain exactly one matching application."
+msgstr "Das Festplattenabbild muss genau ein passendes Programm enthalten."
+
+msgid "The installation changed while waiting. The current app was kept."
+msgstr "Die Installation hat sich während des Wartens geändert. Das Programm bleibt, wie es ist."
+
+msgid "The update contains a different application."
+msgstr "Das Update enthält ein anderes Programm."
+
+msgid "The update helper did not start. See the log:"
+msgstr "Das Update-Hilfsprogramm ist nicht gestartet. Siehe Protokoll:"
+
+msgid "The update must be signed by the application's developer team"
+msgstr "Das Update muss vom Entwicklerteam des Programms signiert sein"
+
+msgid "The update server returned HTTP error %s."
+msgstr "Der Update-Server meldet den HTTP-Fehler %s."
+
+msgid "Update Ready"
+msgstr "Update bereit"
+
+msgid "Update cancelled."
+msgstr "Update abgebrochen."
+
+msgid "Update downloaded to: %s\nPlease install it manually."
+msgstr "Das Update wurde heruntergeladen nach: %s\nBitte installiere es selbst."
+
+msgid "Update is available but no matching download asset or signature was found."
+msgstr "Ein Update ist da, aber es fehlt die passende Datei oder ihre Signatur."
+
+msgid "Update to %s"
+msgstr "Update auf %s"
+
+msgid "macOS could not launch the update. The previous version is preserved at:"
+msgstr "macOS konnte das Update nicht starten. Die vorige Version liegt hier:"

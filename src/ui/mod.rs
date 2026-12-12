@@ -9,6 +9,7 @@ mod settings;
 mod slicing;
 mod libraries;
 mod thingiverse;
+mod update;
 pub mod widgets;
 
 use crate::engine::config::{self, Config};
@@ -482,6 +483,7 @@ impl App {
             KEYS => program::shortcuts(),
             ABOUT => program::about(),
             DOWNLOAD => program::download(),
+            UPDATE => update::check(true),
             _ => {
                 if let Some(t) = id.checked_sub(TAB).and_then(|n| Tab::ALL.get(usize::try_from(n).ok()?)) {
                     self.go_to(*t);
@@ -503,6 +505,7 @@ const CANCEL: i32 = 6009;
 const KEYS: i32 = 6010;
 const ABOUT: i32 = 6011;
 const DOWNLOAD: i32 = 6012;
+const UPDATE: i32 = 6013;
 const TAB: i32 = 6100;
 
 fn menu_bar() -> MenuBar {
@@ -557,6 +560,7 @@ fn menu_bar() -> MenuBar {
     let help = Menu::builder()
         .append_item(KEYS, keys_accel, "")
         .append_item(DOWNLOAD, tr("Bambu Studio &herunterladen", "&Download Bambu Studio"), "")
+        .append_item(UPDATE, tr("Nach &Updates suchen", "&Check for updates"), "")
         .append_item(ABOUT, tr("&Über Bambu Access", "&About Bambu Access"), "")
         .build();
     MenuBar::builder()
@@ -625,6 +629,7 @@ pub fn run() {
         }));
         APP.set(Some(app));
         app.build(Tab::Models);
+        update::after_first_show(&app.frame());
         if app.studio.borrow().is_err() {
             program::missing_dialog(&app.frame());
         } else if !notes.is_empty() {
@@ -636,9 +641,13 @@ pub fn run() {
                 app.project.borrow().printer
             ));
         }
+        update::restore_after_update();
         let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
         if !files.is_empty() {
             models::open(files);
+        }
+        if app.config.borrow().check_updates {
+            update::check(false);
         }
     });
     if let Err(e) = result {

@@ -15,3 +15,4 @@ pub mod printables;
 pub mod thingiverse;
 pub mod studio;
 pub mod threemf;
+pub mod update;

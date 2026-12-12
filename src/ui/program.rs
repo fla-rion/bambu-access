@@ -5,6 +5,7 @@ use super::{Page, Tab, announce, app};
 use crate::engine::i18n::{Lang, lang, set_lang, tr};
 use crate::engine::options::TABLE;
 use crate::engine::studio::{DOWNLOAD_URL, Problem, detect};
+use crate::engine::update::{self, Channel};
 use crate::trf;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -17,6 +18,8 @@ pub struct ProgramPage {
     /// Only needed while there is no Bambu Studio. The help menu always has it.
     get: Button,
     state: TextCtrl,
+    channel: Choice,
+    at_start: CheckBox,
 }
 
 impl ProgramPage {
@@ -49,7 +52,22 @@ impl ProgramPage {
         let check = row.button(tr("Pfad übernehmen und prüfen", "Apply and check path"));
         let get = form.button(tr("Bambu Studio herunterladen", "Download Bambu Studio"));
         let state = form.reading(tr("Gefundenes Bambu Studio", "Bambu Studio that was found"), 130, true);
-        let v = Self { form: *form, path, get, state };
+        let channels = [
+            tr("Stabil: nur veröffentlichte Versionen", "Stable: released versions only").to_string(),
+            tr("Dev: neuer Stand nach jeder Änderung, kann Fehler haben", "Dev: a new build after every change, may have bugs").to_string(),
+        ];
+        let channel = form.choice(tr("Update-Kanal", "Update channel"), &channels, Some(0));
+        let at_start = form.check(tr("Beim Start nach Updates suchen", "Check for updates at start"), true);
+        let check_now = form.button(tr("Jetzt nach Updates suchen", "Check for updates now"));
+        channel.on_selection_changed(move |_| {
+            let picked = if channel.get_selection() == Some(1) { Channel::Dev } else { Channel::Stable };
+            app().config.borrow_mut().update_channel = Some(picked);
+        });
+        at_start.on_toggled(move |_| {
+            app().config.borrow_mut().check_updates = at_start.get_value();
+        });
+        check_now.on_click(|_| super::update::check(true));
+        let v = Self { form: *form, path, get, state, channel, at_start };
         let c = v.clone();
         browse.on_click(move |_| {
             if let Some(p) = choose_exe(&app().frame()) {
@@ -79,6 +97,12 @@ impl Page for ProgramPage {
     fn show(&self) {
         self.path.change_value(&app().config.borrow().studio_path);
         self.get.show(app().studio.borrow().is_err());
+        let (channel, at_start) = {
+            let c = app().config.borrow();
+            (c.channel(), c.check_updates)
+        };
+        self.channel.set_selection(if channel == Channel::Dev { 1 } else { 0 });
+        self.at_start.set_value(at_start);
         self.form.layout();
         let text = match &*app().studio.borrow() {
             Ok(s) => trf!(
@@ -243,9 +267,10 @@ pub fn shortcuts() {
 
 pub fn about() {
     let text = trf!(
-        "Bambu Access {}\n\nEine barrierefreie Oberfläche für Bambu Studio. Das Slicen übernimmt das installierte Bambu Studio.\n\nNamen und Beschreibungen der Einstellungen stammen aus Bambu Studio {} und stehen unter der Lizenz AGPL 3.0.\n\nDies ist kein Produkt von Bambu Lab.",
-        "Bambu Access {}\n\nAn accessible front end for Bambu Studio. The installed Bambu Studio does the slicing.\n\nNames and descriptions of the settings come from Bambu Studio {} and are licensed under AGPL 3.0.\n\nThis is not a product of Bambu Lab.",
-        env!("CARGO_PKG_VERSION"),
+        "Bambu Access {}\nUpdates aus {}\n\nEine barrierefreie Oberfläche für Bambu Studio. Das Slicen übernimmt das installierte Bambu Studio.\n\nNamen und Beschreibungen der Einstellungen stammen aus Bambu Studio {} und stehen unter der Lizenz AGPL 3.0.\n\nDies ist kein Produkt von Bambu Lab.",
+        "Bambu Access {}\nUpdates from {}\n\nAn accessible front end for Bambu Studio. The installed Bambu Studio does the slicing.\n\nNames and descriptions of the settings come from Bambu Studio {} and are licensed under AGPL 3.0.\n\nThis is not a product of Bambu Lab.",
+        update::describe_build(),
+        update::REPO,
         TABLE.source_version
     );
     text_dialog(tr("Über Bambu Access", "About Bambu Access"), tr("Über dieses Programm", "About this program"), &text);

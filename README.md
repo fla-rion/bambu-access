@@ -23,6 +23,15 @@ Beim ersten Start übernimmt das Programm Drucker, Druckprofil und Filamente aus
 
 `F1` zeigt alle Tastenkürzel.
 
+## Updates
+
+Bambu Access sucht beim Start nach einer neuen Version und fragt, ob es sie installieren soll. Im Reiter Optionen (`Strg+9`) wählst du den Update-Kanal und kannst die Suche beim Start abschalten. Im Menü Hilfe steht „Nach Updates suchen“.
+
+- **Stabil:** nur veröffentlichte Versionen.
+- **Dev:** ein neuer Stand nach jeder Änderung. Er kann Fehler haben.
+
+Jedes Update ist signiert und wird vor der Installation geprüft. Unter Windows ersetzt das Update das Programm und startet es neu. Ein nicht gespeichertes Projekt ist danach wieder da. Unter macOS öffnet sich das Festplattenabbild, und du ziehst die neue Version selbst in den Ordner Programme, solange das Programm nicht mit einer Apple-Entwickler-ID signiert ist.
+
 ## Grenzen
 
 - Das Programm schickt Druckaufträge nicht selbst an den Drucker. Es übergibt sie an Bambu Connect oder Bambu Studio.
@@ -44,6 +53,20 @@ cargo test --release
 Der erste Bau übersetzt wxWidgets und dauert einige Minuten. Die Tests in `tests\` slicen mit dem installierten Bambu Studio und werden ohne es übersprungen.
 
 `assets\options.json` enthält Namen, Beschreibungen und Grenzen aller Einstellungen. Die Datei wird mit `scripts\generate-options.ps1` aus dem Quelltext von Bambu Studio erzeugt.
+
+## Versionen veröffentlichen
+
+Einmalig einen Signaturschlüssel ohne Passwort erzeugen (`minisign -G -W -p minisign.pub -s minisign.key`). Dann im Repository unter Settings, Secrets and variables, Actions:
+
+- Secret `MINISIGN_SECRET_KEY`: der ganze Inhalt von `minisign.key`.
+- Variable `MINISIGN_PUBLIC_KEY`: die zweite Zeile von `minisign.pub`.
+
+Den geheimen Schlüssel nie ins Repository legen. Ohne öffentlichen Schlüssel baut das Programm ohne Updater.
+
+- **Dev:** Jeder Push auf `master` baut neu und ersetzt die Vorabversion `latest` (`.github/workflows/dev.yml`).
+- **Stabil:** Ein Tag wie `v0.2.0` baut, signiert und veröffentlicht eine Version (`.github/workflows/release.yml`). Ein Tag mit Bindestrich, etwa `v0.2.0-beta.1`, wird zur Vorabversion.
+
+Jede Version enthält `bambu-access.zip` (Windows) und `bambu-access.dmg` (macOS), jeweils mit `.minisig` daneben. Die Namen müssen so bleiben.
 
 ## Lizenz
 
@@ -73,6 +96,15 @@ On the first start the program takes over printer, print profile and filaments f
 5. Choose “Print with Bambu Connect” in the result.
 
 `F1` shows all keyboard shortcuts.
+
+### Updates
+
+Bambu Access looks for a new version at start and asks whether to install it. On the Options tab (`Ctrl+9`) you choose the update channel and can turn off the check at start. The Help menu has “Check for updates”.
+
+- **Stable:** released versions only.
+- **Dev:** a new build after every change. It may have bugs.
+
+Every update is signed and checked before it is installed. On Windows the update replaces the program and starts it again, and an unsaved project comes back. On macOS the disk image opens and you drag the new version into Applications yourself, as long as the app is not signed with an Apple Developer ID.
 
 ### Limits
 

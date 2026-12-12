@@ -1,0 +1,54 @@
+# Dev channel: every push to master replaces the pre-release tagged "latest".
+# The updater compares the commit of the running build with the first line of its notes,
+# so the notes list commits newest first as "- 1a2b3c4 message".
+
+name: Dev build
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dev-release
+  cancel-in-progress: true
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      channel: dev
+    secrets: inherit
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: files
+
+      - name: Write release notes
+        run: |
+          git log -n 50 --format='%H %s' | awk '{ printf "- %s %s\n", substr($1, 1, 7), substr($0, 42) }' > notes.md
+          cat notes.md
+
+      - name: Replace the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest files/* \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Dev build $(git rev-parse --short=7 HEAD)" \
+            --notes-file notes.md
