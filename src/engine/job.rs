@@ -5,6 +5,7 @@ use super::mesh::{self, Mesh};
 use super::options::{self, serialize};
 use super::presets::{PresetType, Store, Values, file_name, short_name};
 use super::project::{EventKind, Object, PartKind, Project, Slot};
+#[cfg(windows)]
 use super::step;
 use super::studio::{self, Problem, RunError, Studio};
 use crate::trf;
@@ -174,7 +175,16 @@ pub fn to_stl(studio: &Studio, src: &Path, dir: &Path, orient: bool, cancel: &At
     let out = dir.join("stl");
     fs::create_dir_all(&out).map_err(|e| RunError::Failed(io_problem(&out, e)))?;
     if is_step(src) {
+        #[cfg(windows)]
         step::convert(studio, src, &out, cancel)?;
+        #[cfg(not(windows))]
+        return Err(RunError::Failed(Problem::new(
+            crate::engine::i18n::tr("STEP wird nicht unterstützt", "STEP is not supported"),
+            crate::engine::i18n::tr(
+                "STEP-Dateien werden auf macOS nicht unterstützt.",
+                "STEP files are not supported on macOS.",
+            ),
+        )));
     } else {
         let mut args = Vec::new();
         arg(&mut args, "--orient", if orient { "1" } else { "0" });

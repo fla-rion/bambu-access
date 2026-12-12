@@ -15,7 +15,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use winreg::RegKey;
+#[cfg(windows)]
 use winreg::enums::HKEY_CLASSES_ROOT;
 use wxdragon::prelude::*;
 
@@ -493,11 +495,13 @@ impl ResultPage {
         RESULT.set(Some(text));
         let buttons = form.group(false);
         let row = buttons.row();
+        #[cfg(windows)]
         let connect = row.button(tr("Mit Bambu Connect drucken", "Print with Bambu Connect"));
         let studio = row.button(tr("In Bambu Studio öffnen", "Open in Bambu Studio"));
         let folder = row.button(tr("Ordner öffnen", "Open folder"));
         let copy = row.button(tr("Druckdatei kopieren nach…", "Copy print file to…"));
         let gcode = row.button(tr("Reinen G-Code speichern…", "Save plain G-code…"));
+        #[cfg(windows)]
         connect.on_click(|_| print_with_connect());
         studio.on_click(|_| {
             let Some(s) = app().need_studio() else { return };
@@ -612,6 +616,7 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
+#[cfg(windows)]
 fn print_with_connect() {
     let Some(f) = result_file() else { return };
     if RegKey::predef(HKEY_CLASSES_ROOT).open_subkey("bambu-connect").is_err() {
