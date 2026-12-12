@@ -26,7 +26,7 @@ fn build_info() {
         let out = Command::new("git").args(["rev-parse", "HEAD"]).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     });
-    let repo = env("BAMBU_ACCESS_REPO").or_else(|| env("GITHUB_REPOSITORY")).unwrap_or_else(|| "garo-pro/bambu-access".into());
+    let repo = env("BAMBU_ACCESS_REPO").or_else(|| env("GITHUB_REPOSITORY")).unwrap_or_else(|| "UI-Hater/bambu-access".into());
     // minisign.pub has a comment line and then the key
     let key = env("BAMBU_ACCESS_PUBKEY").or_else(|| {
         let text = std::fs::read_to_string("assets/minisign.pub").ok()?;
