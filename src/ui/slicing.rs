@@ -32,13 +32,27 @@ pub fn internal_problem() -> Problem {
 }
 
 thread_local! {
-    /// Buttons and progress line of the Slice tab, used by the running job.
-    static CONTROLS: RefCell<Option<(Button, Button, TextCtrl)>> = const { RefCell::new(None) };
+    /// The part of the Slice tab that belongs to the running job.
+    static CONTROLS: Cell<Option<Controls>> = const { Cell::new(None) };
     static RESULT: Cell<Option<TextCtrl>> = const { Cell::new(None) };
+}
+
+/// Either the button to start or the one to cancel is there. The progress appears with the first job.
+#[derive(Clone, Copy)]
+struct Controls {
+    page: Form,
+    go: Button,
+    stop: Button,
+    progress: Form,
+    line: TextCtrl,
 }
 
 #[derive(Clone)]
 pub struct SlicePage {
+    form: Form,
+    /// For own models, and for a 3MF project that is printed as it was saved.
+    own: [Form; 2],
+    imported: Form,
     plate: Choice,
     keep: CheckBox,
     switches: Vec<CheckBox>,
@@ -54,14 +68,14 @@ pub struct SlicePage {
 
 impl SlicePage {
     pub fn new(form: &Form) -> Rc<dyn Page> {
-        let row = form.row();
+        let own = form.group(false);
+        let row = own.row();
         let arrange = row.check(tr("Modelle automatisch anordnen", "Arrange models automatically"), true);
         let rotate = row.check(tr("Beim Anordnen drehen erlauben", "Allow rotating when arranging"), true);
-        let row = form.row();
         let multi = row.check(tr("Mehrere Filamente je Platte erlauben", "Allow several filaments per plate"), true);
-        let timelapse = row.check(tr("Zeitraffer aufnehmen", "Record a timelapse"), false);
         arrange.on_toggled(move |_| {
             app().project.borrow_mut().arrange = arrange.get_value();
+            rotate.enable(arrange.get_value());
             app().touch();
         });
         rotate.on_toggled(move |_| {
@@ -72,12 +86,9 @@ impl SlicePage {
             app().project.borrow_mut().multi_color_plate = multi.get_value();
             app().touch();
         });
-        timelapse.on_toggled(move |_| {
-            app().project.borrow_mut().timelapse = timelapse.get_value();
-            app().touch();
-        });
 
-        let row = form.row();
+        let imported = form.group(false);
+        let row = imported.row();
         let plate = row.choice(tr("Platte des 3MF-Projekts", "Plate of the 3MF project"), &[], None);
         let keep = row.check(tr("Einstellungen aus der 3MF-Datei verwenden", "Use settings from the 3MF file"), true);
         plate.on_selection_changed(move |_| {
@@ -91,12 +102,19 @@ impl SlicePage {
             }
         });
 
-        let events = form.list(
+        let timelapse = form.check(tr("Zeitraffer aufnehmen", "Record a timelapse"), false);
+        timelapse.on_toggled(move |_| {
+            app().project.borrow_mut().timelapse = timelapse.get_value();
+            app().touch();
+        });
+
+        let by_height = form.group(true);
+        let events = by_height.list(
             tr("Pausen und Filamentwechsel nach Höhe, auf Platte 1", "Pauses and filament changes by height, on plate 1"),
             90,
             true,
         );
-        let row = form.row();
+        let row = by_height.row();
         let add_pause = row.button(tr("Pause hinzufügen…", "Add pause…"));
         let add_change = row.button(tr("Filamentwechsel hinzufügen…", "Add filament change…"));
         let remove = row.button(tr("Eintrag entfernen", "Remove entry"));
@@ -117,16 +135,20 @@ impl SlicePage {
         let row = form.row();
         let go = row.button(tr("Slicen starten", "Start slicing"));
         let stop = row.button(tr("Slicen abbrechen", "Cancel slicing"));
-        let progress = form.reading(tr("Fortschritt", "Progress"), 44, false);
-        progress.change_value(tr("Es wird nicht geslict.", "Not slicing."));
+        let progress = form.group(false);
+        let line = progress.reading(tr("Fortschritt", "Progress"), 44, false);
         go.on_click(|_| start());
         stop.on_click(|_| cancel());
         let running = app().job.borrow().is_some();
-        go.enable(!running);
-        stop.enable(running);
-        CONTROLS.set(Some((go, stop, progress)));
+        go.show(!running);
+        stop.show(running);
+        progress.show(running);
+        CONTROLS.set(Some(Controls { page: *form, go, stop, progress, line }));
 
         let v = Self {
+            form: *form,
+            own: [own, by_height],
+            imported,
             plate,
             keep,
             switches: vec![arrange, rotate, multi, timelapse],
@@ -230,16 +252,15 @@ impl Page for SlicePage {
             for (c, on) in self.switches.iter().zip([p.arrange, p.arrange_rotate, p.multi_color_plate, p.timelapse]) {
                 c.set_value(on);
             }
-            for c in &self.switches[..3] {
-                c.enable(p.imported.is_none());
-            }
+            self.switches[1].enable(p.arrange);
+            self.own.iter().for_each(|g| g.show(p.imported.is_none()));
+            self.imported.show(p.imported.is_some());
+            self.form.layout();
             let mut plates = vec![tr("Alle Platten", "All plates").to_string()];
             let i = p.imported.as_ref();
             plates.extend((1..=i.map_or(0, |i| i.plates)).map(|n| trf!("Platte {}", "Plate {}", n)));
             set_items(&self.plate, &plates, Some(i.map_or(0, |i| i.plate as usize)));
             self.keep.set_value(i.is_none_or(|i| i.keep_settings));
-            self.plate.enable(i.is_some());
-            self.keep.enable(i.is_some());
             let new = p.suggested_name();
             let typed = self.name.get_value();
             if typed.trim().is_empty() || typed == *self.suggested.borrow() {
@@ -348,26 +369,23 @@ fn ready() -> bool {
 }
 
 fn set_running(running: bool) {
-    let Some((go, stop, _)) = CONTROLS.with_borrow(|c| *c) else { return };
-    // enable first, then move the focus, so it never gets lost on a disabled button
-    if running {
-        stop.enable(true);
-        if go.has_focus() {
-            stop.set_focus();
-        }
-        go.enable(false);
-    } else {
-        go.enable(true);
-        if stop.has_focus() {
-            go.set_focus();
-        }
-        stop.enable(false);
+    let Some(c) = CONTROLS.get() else { return };
+    let (new, old) = if running { (c.stop, c.go) } else { (c.go, c.stop) };
+    // show first, then move the focus, so it never gets lost on a hidden button
+    new.show(true);
+    if old.has_focus() {
+        new.set_focus();
     }
+    old.show(false);
+    if running {
+        c.progress.show(true);
+    }
+    c.page.layout();
 }
 
 fn progress(text: &str) {
-    if let Some((.., line)) = CONTROLS.with_borrow(|c| *c) {
-        line.change_value(text);
+    if let Some(c) = CONTROLS.get() {
+        c.line.change_value(text);
     }
 }
 
@@ -464,19 +482,20 @@ fn finished(goal: Goal, r: report::Report, target: &Path) {
 
 #[derive(Clone)]
 pub struct ResultPage {
+    form: Form,
     text: TextCtrl,
-    buttons: Vec<Button>,
+    buttons: Form,
 }
 
 impl ResultPage {
     pub fn new(form: &Form) -> Rc<dyn Page> {
         let text = form.reading(tr("Ergebnis des Slicens", "Result of slicing"), 300, true);
         RESULT.set(Some(text));
-        let row = form.row();
+        let buttons = form.group(false);
+        let row = buttons.row();
         let connect = row.button(tr("Mit Bambu Connect drucken", "Print with Bambu Connect"));
         let studio = row.button(tr("In Bambu Studio öffnen", "Open in Bambu Studio"));
         let folder = row.button(tr("Ordner öffnen", "Open folder"));
-        let row = form.row();
         let copy = row.button(tr("Druckdatei kopieren nach…", "Copy print file to…"));
         let gcode = row.button(tr("Reinen G-Code speichern…", "Save plain G-code…"));
         connect.on_click(|_| print_with_connect());
@@ -500,7 +519,7 @@ impl ResultPage {
             copy_to(&f, tr("Druckdatei kopieren", "Copy print file"), filter);
         });
         gcode.on_click(|_| save_gcode());
-        Rc::new(Self { text, buttons: vec![connect, studio, folder, copy, gcode] })
+        Rc::new(Self { form: *form, text, buttons })
     }
 }
 
@@ -518,7 +537,8 @@ impl Page for ResultPage {
             self.text.change_value(&text);
             self.text.set_insertion_point(0);
         }
-        self.buttons.iter().for_each(|b| b.enable(r.is_some()));
+        self.buttons.show(r.is_some());
+        self.form.layout();
     }
 }
 

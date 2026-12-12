@@ -24,6 +24,14 @@ pub fn fatal_error(text: &str, title: &str) {
     eprintln!("{title}: {text}");
 }
 
+/// Only needed on Windows, where focusing the tabs would report the old one.
+pub fn mark_tab(_book: &wxdragon::prelude::Notebook, _index: i32) {}
+
+/// Only needed on Windows, which leaves the focus on controls that get hidden.
+pub fn focus_is_lost() -> bool {
+    false
+}
+
 pub fn announce_live_region(_line: &wxdragon::prelude::StaticText) {
     // TODO(macos): post NSAccessibilityAnnouncementRequestedNotification so
     // VoiceOver speaks the text automatically.

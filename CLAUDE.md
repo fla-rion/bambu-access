@@ -61,13 +61,15 @@ cargo test --release --lib
 - Create controls only through `widgets::Form`, which demands a label and sets the accessible name. Use `relabel` when a label changes later, and `Form::reading` (a read-only text field reachable with Tab) for longer text.
 - Use `widgets::dialog` for own dialogs. It pushes its own status line, which `announce()` needs: NVDA (Windows) only accepts live region events from the foreground window. On macOS, `platform::announce_live_region` is a stub pending a VoiceOver NSAccessibility implementation.
 - Windows keeps Enter away from list boxes, so it is caught with `on_char_hook`. That hook reacts only to real key presses, not to posted messages.
+- Changing tabs must speak only the name of the tab: give every `Notebook` `widgets::focus_tabs_on_change`, and fill list boxes only through `set_list` and `set_line`. Windows reports the focus for selected list entries even when the list does not have it.
+- Controls that are of no use in the current state are hidden, not disabled, so that nobody has to walk past them: put them in a `Form::group` and call `layout` on the page afterwards. Disable only what comes and goes with the selection. Show the new control and move the focus before hiding one that may have it; `App::refresh` catches the rest with `platform::focus_is_lost`.
 - Wrong numbers are explained and replaced by the last valid value when the field is left (`Number`, `SettingsView::take_text`). Numbers accept comma and point (`i18n::parse_num`).
 - For an automated check of names use MSAA or native UIA. The managed .NET `AutomationElement` API makes names of empty fields appear to be missing.
 
 ## Build details
 
 - `build.rs` embeds the Windows manifest (common controls v6, DPI) and links libstdc++/winpthread statically for Windows-GNU targets. After linking changes on Windows, check with `objdump -p` that the exe does not import `libstdc++-6.dll`.
-- Platform-specific code lives in `src/platform/`: `windows.rs` and `macos.rs` each implement `system_lang`, `fatal_error`, `announce_live_region`, `studio_candidates`, `studio_data_dir`, `app_data_dir`, `documents_dir`, `spawn_error_detail`.
+- Platform-specific code lives in `src/platform/`: `windows.rs` and `macos.rs` each implement `system_lang`, `fatal_error`, `announce_live_region`, `mark_tab`, `focus_is_lost`, `studio_candidates`, `studio_data_dir`, `app_data_dir`, `documents_dir`, `spawn_error_detail`.
 - STEP file support (`src/engine/step.rs`) is Windows-only; it uses OpenCASCADE DLLs shipped with Bambu Studio.
 - `%APPDATA%\BambuStudio\BambuStudio.conf` (Windows) or `~/Library/Application Support/BambuStudio/BambuStudio.conf` (macOS) contains the printer's access code. `config::from_studio` reads only its `presets` part; keep it that way and never print the file.
 - License is AGPL-3.0-only because setting names and descriptions come from Bambu Studio.

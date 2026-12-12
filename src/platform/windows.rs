@@ -3,7 +3,8 @@
 use crate::engine::i18n::Lang;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW, SendMessageW};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
 
@@ -25,6 +26,24 @@ pub fn announce_live_region(line: &wxdragon::prelude::StaticText) {
     // Windows WinEvent that tells screen readers a live region has changed.
     const EVENT_OBJECT_LIVEREGIONCHANGED: u32 = 0x8019;
     Accessible::notify_event(EVENT_OBJECT_LIVEREGIONCHANGED, line, AccObjectType::Client, 0);
+}
+
+/// Selects a tab without changing the page yet. Focusing the tabs then reports the new tab
+/// and not the one that is about to be left.
+pub fn mark_tab(book: &wxdragon::prelude::Notebook, index: i32) {
+    use wxdragon::prelude::WxWidget;
+    const TCM_SETCURSEL: u32 = 0x130C;
+    // SAFETY: the handle belongs to a living tab control; the message takes only an index
+    unsafe { SendMessageW(book.get_handle(), TCM_SETCURSEL, index as usize, 0) };
+}
+
+/// True if the focus is on a control that was hidden or disabled, where no key has an effect.
+pub fn focus_is_lost() -> bool {
+    // SAFETY: the calls take no pointers and accept any handle
+    unsafe {
+        let w = GetFocus();
+        !w.is_null() && (IsWindowVisible(w) == 0 || IsWindowEnabled(w) == 0)
+    }
 }
 
 /// Installed copies of Bambu Studio according to the Windows registry.

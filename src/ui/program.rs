@@ -12,7 +12,10 @@ use wxdragon::prelude::*;
 
 #[derive(Clone)]
 pub struct ProgramPage {
+    form: Form,
     path: TextCtrl,
+    /// Only needed while there is no Bambu Studio. The help menu always has it.
+    get: Button,
     state: TextCtrl,
 }
 
@@ -37,16 +40,16 @@ impl ProgramPage {
                 announce(tr("Die Sprache ist jetzt Deutsch.", "The language is now English."));
             }));
         });
-        let path = form.text(
+        let row = form.row();
+        let path = row.text(
             tr("Pfad zu bambu-studio.exe, leer für automatische Suche", "Path to bambu-studio.exe, empty to search automatically"),
             "",
         );
-        let row = form.row();
         let browse = row.button(tr("bambu-studio.exe auswählen…", "Choose bambu-studio.exe…"));
         let check = row.button(tr("Pfad übernehmen und prüfen", "Apply and check path"));
-        let get = row.button(tr("Bambu Studio herunterladen", "Download Bambu Studio"));
+        let get = form.button(tr("Bambu Studio herunterladen", "Download Bambu Studio"));
         let state = form.reading(tr("Gefundenes Bambu Studio", "Bambu Studio that was found"), 130, true);
-        let v = Self { path, state };
+        let v = Self { form: *form, path, get, state };
         let c = v.clone();
         browse.on_click(move |_| {
             if let Some(p) = choose_exe(&app().frame()) {
@@ -75,6 +78,8 @@ impl ProgramPage {
 impl Page for ProgramPage {
     fn show(&self) {
         self.path.change_value(&app().config.borrow().studio_path);
+        self.get.show(app().studio.borrow().is_err());
+        self.form.layout();
         let text = match &*app().studio.borrow() {
             Ok(s) => trf!(
                 "Programm: {}\nVersion: {}\nDrucker mit Profilen: {}\nBeschreibungen der Einstellungen aus Version {}",
@@ -164,8 +169,8 @@ pub fn shortcuts() {
     let text = tr(
         "So druckst du ein Modell:\n\
          1. Strg+O: Modell auswählen.\n\
-         2. Strg+2: Drucker, Druckplatte und Filament prüfen.\n\
-         3. Strg+3: Druckprofil wählen und bei Bedarf Einstellungen ändern.\n\
+         2. Strg+3: Drucker, Druckplatte und Filament prüfen.\n\
+         3. Strg+4: Druckprofil wählen und bei Bedarf Einstellungen ändern.\n\
          4. F5: Slicen. Danach öffnet sich das Ergebnis mit Druckzeit und Filamentverbrauch.\n\
          5. Im Ergebnis „Mit Bambu Connect drucken“ wählen.\n\
          \n\
@@ -199,8 +204,8 @@ pub fn shortcuts() {
          Zahlen kannst du mit Komma oder Punkt schreiben.",
         "How to print a model:\n\
          1. Ctrl+O: choose a model.\n\
-         2. Ctrl+2: check printer, build plate and filament.\n\
-         3. Ctrl+3: choose a print profile and change settings if needed.\n\
+         2. Ctrl+3: check printer, build plate and filament.\n\
+         3. Ctrl+4: choose a print profile and change settings if needed.\n\
          4. F5: slice. The result opens with print time and filament use.\n\
          5. Choose “Print with Bambu Connect” in the result.\n\
          \n\

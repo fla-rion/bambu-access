@@ -16,8 +16,8 @@ Beim ersten Start übernimmt das Programm Drucker, Druckprofil und Filamente aus
 ## Ein Modell drucken
 
 1. `Strg+O`: Modell auswählen (STL, OBJ, 3MF oder STEP).
-2. `Strg+2`: Drucker, Druckplatte und Filament prüfen.
-3. `Strg+3`: Druckprofil wählen und bei Bedarf Einstellungen ändern.
+2. `Strg+3`: Drucker, Druckplatte und Filament prüfen.
+3. `Strg+4`: Druckprofil wählen und bei Bedarf Einstellungen ändern.
 4. `F5`: Slicen. Danach öffnet sich das Ergebnis mit Druckzeit, Filamentverbrauch und Warnungen.
 5. Im Ergebnis „Mit Bambu Connect drucken“ wählen.
 
@@ -62,13 +62,13 @@ This is not a product of Bambu Lab.
 1. Install [Bambu Studio](https://bambulab.com/download/studio) and open it once to set up your printer.
 2. Run `dist\bambu-access.exe`. No installation is needed.
 
-On the first start the program takes over printer, print profile and filaments from Bambu Studio. If Bambu Studio is missing, a dialog explains what to do. The language can be changed on the Options tab (`Ctrl+8`).
+On the first start the program takes over printer, print profile and filaments from Bambu Studio. If Bambu Studio is missing, a dialog explains what to do. The language can be changed on the Options tab (`Ctrl+9`).
 
 ### Print a model
 
 1. `Ctrl+O`: choose a model (STL, OBJ, 3MF or STEP).
-2. `Ctrl+2`: check printer, build plate and filament.
-3. `Ctrl+3`: choose a print profile and change settings if needed.
+2. `Ctrl+3`: check printer, build plate and filament.
+3. `Ctrl+4`: choose a print profile and change settings if needed.
 4. `F5`: slice. The result opens with print time, filament use and warnings.
 5. Choose “Print with Bambu Connect” in the result.
 

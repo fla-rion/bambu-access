@@ -7,6 +7,7 @@
 use super::{announce, pop_status, push_status};
 use crate::engine::i18n::{num, parse_num, tr};
 use crate::engine::studio::Problem;
+use crate::platform;
 use crate::trf;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use wxdragon::prelude::*;
 
 const GAP: i32 = 6;
+/// wxALIGN_BOTTOM, which wxdragon leaves out. Lines buttons up with the fields next to them.
+const ALIGN_BOTTOM: SizerFlag = SizerFlag::from_bits_retain(0x400);
 
 /// `&` marks shortcut letters in Windows, so it has to be doubled.
 fn esc(label: &str) -> String {
@@ -34,10 +37,37 @@ pub struct Form {
 
 impl Form {
     pub fn new(parent: &dyn WxWidget) -> Self {
+        let form = Self::bare(parent);
+        let outer = BoxSizer::builder(Orientation::Vertical).build();
+        outer.add_sizer(&form.sizer, 1, SizerFlag::Expand | SizerFlag::Bottom, GAP);
+        form.panel.set_sizer(outer, true);
+        form
+    }
+
+    fn bare(parent: &dyn WxWidget) -> Self {
         let panel = Panel::builder(parent).build();
         let sizer = BoxSizer::builder(Orientation::Vertical).build();
-        panel.set_sizer(sizer, true);
         Self { panel, sizer, horizontal: false }
+    }
+
+    /// Controls that are shown and hidden together, with their labels. Use it for everything
+    /// that is of no use at the moment, so that nobody has to walk past it.
+    pub fn group(&self, grow: bool) -> Form {
+        let g = Self::bare(&self.panel);
+        g.panel.set_sizer(g.sizer, true);
+        let place = if self.horizontal { ALIGN_BOTTOM } else { SizerFlag::Expand };
+        self.sizer.add(&g.panel, i32::from(grow || self.horizontal), place, 0);
+        g
+    }
+
+    /// Shows or hides a group. `layout` has to be called on the page afterwards.
+    pub fn show(&self, on: bool) {
+        self.panel.show(on);
+    }
+
+    /// Closes the gaps after controls were shown or hidden.
+    pub fn layout(&self) {
+        self.panel.layout();
     }
 
     /// Controls added to the returned form stand next to each other.
@@ -49,16 +79,16 @@ impl Form {
 
     fn add<W: WxWidget>(&self, label: Option<StaticText>, w: &W, grow: bool) {
         let side = SizerFlag::Left | SizerFlag::Right | SizerFlag::Expand;
+        // no spacers here: they would stay behind as gaps when the control is hidden
         let column = BoxSizer::builder(Orientation::Vertical).build();
-        column.add_spacer(GAP);
         if let Some(l) = label {
-            column.add(&l, 0, side, GAP);
-            column.add_spacer(2);
-        } else if self.horizontal {
-            column.add_stretch_spacer(1); // line up with the fields, not with their labels
+            column.add(&l, 0, side | SizerFlag::Top, GAP);
+            column.add(w, i32::from(grow), side, GAP);
+        } else {
+            column.add(w, i32::from(grow), side | SizerFlag::Top, GAP);
         }
-        column.add(w, i32::from(grow), side, GAP);
-        self.sizer.add_sizer(&column, i32::from(grow || self.horizontal), SizerFlag::Expand, 0);
+        let place = if self.horizontal { ALIGN_BOTTOM } else { SizerFlag::Expand };
+        self.sizer.add_sizer(&column, i32::from(grow || self.horizontal), place, 0);
     }
 
     pub fn label(&self, text: &str) -> StaticText {
@@ -123,11 +153,16 @@ impl Form {
     }
 
     pub fn list(&self, label: &str, height: i32, grow: bool) -> ListBox {
+        self.list_with_label(label, height, grow).1
+    }
+
+    /// A list whose label changes later.
+    pub fn list_with_label(&self, label: &str, height: i32, grow: bool) -> (StaticText, ListBox) {
         let l = self.label(label);
         let w = ListBox::builder(&self.panel).with_size(Size::new(-1, height)).build();
         w.set_accessibility_label(label);
         self.add(Some(l), &w, grow);
-        w
+        (l, w)
     }
 
     pub fn check(&self, label: &str, value: bool) -> CheckBox {
@@ -165,6 +200,7 @@ impl Form {
     pub fn notebook(&self, label: &str) -> Notebook {
         let w = Notebook::builder(&self.panel).build();
         w.set_accessibility_label(label);
+        focus_tabs_on_change(&w);
         self.sizer.add(&w, 1, SizerFlag::Expand | SizerFlag::All, GAP);
         w
     }
@@ -175,10 +211,8 @@ impl Form {
 
     pub fn button_id(&self, label: &str, id: Id) -> Button {
         let w = Button::builder(&self.panel).with_label(&esc(label)).with_id(id).build();
-        let column = BoxSizer::builder(Orientation::Vertical).build();
-        column.add_stretch_spacer(1);
-        column.add(&w, 0, SizerFlag::All, GAP);
-        self.sizer.add_sizer(&column, 0, SizerFlag::Expand, 0);
+        let side = SizerFlag::Left | SizerFlag::Right | SizerFlag::Top;
+        self.sizer.add(&w, 0, if self.horizontal { side | ALIGN_BOTTOM } else { side }, GAP);
         w
     }
 }
@@ -261,14 +295,54 @@ pub fn set_items(c: &Choice, items: &[String], selected: Option<usize>) {
     c.thaw();
 }
 
+/// Changes a list without a screen reader speaking its entries while the focus is elsewhere.
+/// Windows reports the focus for every entry that gets selected, even in a list that does not
+/// have it. NVDA believes that while the focus is on the tabs, because they contain the list.
+/// Hidden lists report nothing.
+fn quietly(l: &ListBox, change: impl FnOnce()) {
+    let hide = cfg!(windows) && l.is_shown() && !l.has_focus();
+    if hide {
+        l.show(false);
+    }
+    change();
+    if hide {
+        l.show(true);
+    }
+}
+
 /// Replaces the entries of a list and keeps the selection close to where it was.
 pub fn set_list(l: &ListBox, items: &[String], selected: Option<usize>) {
-    l.freeze();
-    l.set_items(&items.iter().map(String::as_str).collect::<Vec<_>>());
-    if !items.is_empty() {
-        l.set_selection(selected.unwrap_or(0).min(items.len() - 1) as u32, true);
-    }
-    l.thaw();
+    quietly(l, || {
+        l.freeze();
+        l.set_items(&items.iter().map(String::as_str).collect::<Vec<_>>());
+        if !items.is_empty() {
+            l.set_selection(selected.unwrap_or(0).min(items.len() - 1) as u32, true);
+        }
+        l.thaw();
+    });
+}
+
+/// Replaces the text of the selected entry.
+pub fn set_line(l: &ListBox, i: usize, text: &str) {
+    quietly(l, || {
+        l.set_string(i as u32, text);
+        l.set_selection(i as u32, true);
+    });
+}
+
+/// Puts the focus on the tabs when another one is chosen, so that its name is spoken. If the
+/// focus was inside a page, wxWidgets would give it to the first control of the new page.
+pub fn focus_tabs_on_change(book: &Notebook) {
+    let b = *book;
+    book.on_page_changing(move |e| {
+        if !b.has_focus() {
+            if let Some(i) = e.get_selection() {
+                platform::mark_tab(&b, i);
+            }
+            b.set_focus();
+        }
+        e.base.skip(true);
+    });
 }
 
 /// A dialog with a form and the buttons OK and Cancel (or just Close). `build` fills the

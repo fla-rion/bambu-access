@@ -35,6 +35,7 @@ pub fn preset_labels(ty: PresetType, names: &[String]) -> Vec<String> {
 
 #[derive(Clone)]
 pub struct PrinterPage {
+    form: Form,
     model: Choice,
     nozzle: Choice,
     plate: Choice,
@@ -44,6 +45,8 @@ pub struct PrinterPage {
     preset: Choice,
     color: Choice,
     code: TextCtrl,
+    /// Holds the colour code, which is only shown for an own colour.
+    own_color: Form,
     /// What the choices currently offer.
     names: Rc<RefCell<(Vec<String>, Vec<String>)>>,
     filling: Rc<Cell<bool>>,
@@ -64,9 +67,11 @@ impl PrinterPage {
         let mut colors: Vec<String> = COLORS.iter().map(|(de, en, _)| tr(de, en).to_string()).collect();
         colors.push(tr("Eigener Farbcode", "Own colour code").into());
         let color = row.choice(tr("Farbe des gewählten Filaments", "Colour of the selected filament"), &colors, None);
-        let code = row.text(tr("Farbcode, zum Beispiel #00AE42", "Colour code, for example #00AE42"), "");
+        let own_color = row.group(false);
+        let code = own_color.text(tr("Farbcode, zum Beispiel #00AE42", "Colour code, for example #00AE42"), "");
         let take = form.button(tr("Auswahl aus Bambu Studio übernehmen", "Use the selection from Bambu Studio"));
         let v = Self {
+            form: *form,
             model,
             nozzle,
             plate,
@@ -76,6 +81,7 @@ impl PrinterPage {
             preset,
             color,
             code,
+            own_color,
             names: Default::default(),
             filling: Default::default(),
         };
@@ -115,8 +121,10 @@ impl PrinterPage {
             Some((.., hex)) => {
                 c.set_color(hex);
                 c.code.change_value(hex);
+                c.show_code(false);
             }
-            None => c.code.set_focus(),
+            // no jump to the field: with the arrow keys one only passes by
+            None => c.show_code(true),
         });
         let c = v.clone();
         code.on_text_updated(move |_| {
@@ -193,6 +201,8 @@ impl PrinterPage {
             let known = COLORS.iter().position(|(.., h)| h.eq_ignore_ascii_case(&s.color));
             self.color.set_selection(known.unwrap_or(COLORS.len()) as u32);
             self.code.change_value(&s.color);
+            // not while the code is being typed
+            self.show_code(known.is_none() || self.code.has_focus());
         }
         self.names.borrow_mut().1 = names;
         self.remove.enable(p.filaments.len() > 1);
@@ -200,10 +210,14 @@ impl PrinterPage {
         self.filling.set(false);
     }
 
+    fn show_code(&self, on: bool) {
+        self.own_color.show(on);
+        self.form.layout();
+    }
+
     fn update_slot(&self, i: usize) {
         let line = slot_labels(&app().project.borrow())[i].clone();
-        self.slots.set_string(i as u32, &line);
-        self.slots.set_selection(i as u32, true);
+        set_line(&self.slots, i, &line);
     }
 
     fn set_color(&self, hex: &str) {

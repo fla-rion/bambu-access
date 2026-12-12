@@ -113,9 +113,9 @@ impl ProfilePage {
         let row = form.row();
         let slot = (ty == PresetType::Filament).then(|| row.choice(tr("Filament bearbeiten", "Edit filament"), &[], None));
         let preset = row.choice(label, &[], None);
-        let save = row.button(tr("Als eigenes Profil speichern…", "Save as own profile…"));
-        let delete = row.button(tr("Eigenes Profil löschen", "Delete own profile"));
         let view = SettingsView::new(form, target, Rc::new(|| {}));
+        let save = view.buttons.button(tr("Als eigenes Profil speichern…", "Save as own profile…"));
+        let delete = view.buttons.button(tr("Eigenes Profil löschen", "Delete own profile"));
         let v = Self { ty, slot, preset, names: Default::default(), view, save, delete };
         if let Some(s) = slot {
             let c = v.clone();
@@ -262,7 +262,7 @@ impl Page for ProfilePage {
         if !own && self.delete.has_focus() {
             self.preset.set_focus();
         }
-        self.delete.enable(own);
+        self.delete.show(own); // the view below closes the gap
         self.save.enable(!now.is_empty());
         *self.names.borrow_mut() = names;
         self.view.set_target(t);

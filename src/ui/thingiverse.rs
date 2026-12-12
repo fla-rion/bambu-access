@@ -18,21 +18,21 @@ const PER_PAGE: u32 = 20;
 
 #[derive(Clone)]
 pub struct ThingiversePage {
-    // Auth
-    auth_note: StaticText,
+    form: Form,
+    // Signing in; not shown to those who are signed in
+    sign_in: Form,
     token_field: TextCtrl,
     apply_token: Button,
     sign_in_browser: Button,
-    sign_out: Button,
-    // Search
+    // Everything else; only shown to those who are signed in
+    content: Form,
     search_field: TextCtrl,
     sort: Choice,
-    search_button: Button,
-    // Results
+    results_label: StaticText,
     results: ListBox,
     open_details: Button,
     load_more: Button,
-    result_info: StaticText,
+    sign_out: Button,
     // State
     state: Rc<RefCell<PageState>>,
     filling: Rc<Cell<bool>>,
@@ -52,45 +52,48 @@ impl Default for PageState {
 
 impl ThingiversePage {
     pub fn new(form: &Form) -> Rc<dyn Page> {
-        // ── Auth ──────────────────────────────────────────────────────────
-        let auth_note = form.note(" ");
-        let token_row = form.row();
-        let token_field = token_row.text(tr("Thingiverse API-Token", "Thingiverse API token"), "");
+        // ── Signing in ────────────────────────────────────────────────────
+        let sign_in = form.group(false);
+        let token_row = sign_in.row();
+        let token_field = token_row.text(
+            tr("Anmelden mit API-Token von thingiverse.com/apps", "Sign in with an API token from thingiverse.com/apps"),
+            "",
+        );
         let apply_token = token_row.button(tr("Token übernehmen", "Apply token"));
         let sign_in_browser = token_row.button(tr("Im Browser anmelden…", "Sign in with browser…"));
-        let sign_out_row = form.row();
-        let sign_out = sign_out_row.button(tr("Abmelden", "Sign out"));
 
         // ── Search ────────────────────────────────────────────────────────
-        let search_row = form.row();
+        let content = form.group(true);
+        let search_row = content.row();
         let search_field = search_row.text(tr("Suchbegriff", "Search term"), "");
-        let search_button = search_row.button(tr("Suchen", "Search"));
         let sort_labels: Vec<String> = SearchSort::ALL.iter().map(|s| s.label().to_string()).collect();
-        let sort = form.choice(tr("Sortieren nach", "Sort by"), &sort_labels, Some(0));
+        let sort = search_row.choice(tr("Sortieren nach", "Sort by"), &sort_labels, Some(0));
+        let search_button = search_row.button(tr("Suchen", "Search"));
 
         // ── Results ───────────────────────────────────────────────────────
-        let results = form.list(tr("Suchergebnisse", "Search results"), 180, false);
-        let result_info = form.note(" ");
-        let btn_row = form.row();
+        let (results_label, results) = content.list_with_label(tr("Suchergebnisse", "Search results"), 180, true);
+        let btn_row = content.row();
         let open_details = btn_row.button(tr("Details öffnen", "Open details"));
         let load_more = btn_row.button(tr("Mehr laden", "Load more"));
+        let sign_out = btn_row.button(tr("Abmelden", "Sign out"));
 
         let state: Rc<RefCell<PageState>> = Rc::new(RefCell::new(PageState::default()));
         let filling = Rc::new(Cell::new(false));
 
         let v = Self {
-            auth_note,
+            form: *form,
+            sign_in,
             token_field,
             apply_token,
             sign_in_browser,
-            sign_out,
+            content,
             search_field,
             sort,
-            search_button,
+            results_label,
             results,
             open_details,
             load_more,
-            result_info,
+            sign_out,
             state: state.clone(),
             filling: filling.clone(),
         };
@@ -108,6 +111,8 @@ impl ThingiversePage {
             c.state.borrow_mut().page = None;
             app().config.borrow_mut().thingiverse_token = None;
             let _ = app().config.borrow().save();
+            relabel(&c.results_label, &c.results, tr("Suchergebnisse", "Search results"));
+            c.fill_results();
             c.refresh_ui();
             announce(tr("Abgemeldet.", "Signed out."));
         });
@@ -179,23 +184,35 @@ impl ThingiversePage {
 
     fn refresh_ui(&self) {
         let signed_in = self.state.borrow().client.is_some();
-        self.token_field.enable(!signed_in);
-        self.apply_token.enable(!signed_in);
-        let has_client_id = crate::engine::thingiverse::oauth::client_id().is_some();
-        self.sign_in_browser.enable(!signed_in && has_client_id);
-        self.sign_out.enable(signed_in);
+        let (has_results, has_more) = match &self.state.borrow().page {
+            Some(p) => (!p.hits.is_empty(), p.has_more()),
+            None => (false, false),
+        };
+        self.sign_in_browser.show(crate::engine::thingiverse::oauth::client_id().is_some());
+        // show first, then move the focus, so it never gets lost on a hidden control
         if signed_in {
-            self.auth_note.set_label(tr("Angemeldet bei Thingiverse.", "Signed in to Thingiverse."));
+            let leaving = self.token_field.has_focus() || self.apply_token.has_focus() || self.sign_in_browser.has_focus();
+            self.content.show(true);
+            if leaving {
+                self.search_field.set_focus();
+            }
+            self.sign_in.show(false);
         } else {
-            self.auth_note.set_label(tr(
-                "Nicht angemeldet. Füge deinen API-Token von thingiverse.com/apps ein.",
-                "Not signed in. Paste your API token from thingiverse.com/apps.",
-            ));
+            let leaving = self.sign_out.has_focus();
+            self.sign_in.show(true);
+            if leaving {
+                self.token_field.set_focus();
+            }
+            self.content.show(false);
         }
-        let has_more = self.state.borrow().page.as_ref().map(|p| p.has_more()).unwrap_or(false);
-        self.load_more.enable(has_more);
-        let has_results = self.state.borrow().page.as_ref().map(|p| !p.hits.is_empty()).unwrap_or(false);
-        self.open_details.enable(has_results && self.results.get_selection().is_some());
+        if !has_more && self.load_more.has_focus() {
+            self.results.set_focus();
+        }
+        self.load_more.show(has_more);
+        self.open_details.show(has_results);
+        self.open_details.enable(self.results.get_selection().is_some());
+        self.content.layout();
+        self.form.layout();
     }
 
     fn do_apply_token(&self) {
@@ -297,7 +314,6 @@ impl ThingiversePage {
                     Some(Ok(new_page)) => {
                         let total = new_page.total;
                         let got = new_page.hits.len();
-                        let has_more = new_page.has_more();
                         if append {
                             if let Some(existing) = c.state.borrow_mut().page.as_mut() {
                                 existing.hits.extend(new_page.hits);
@@ -307,15 +323,13 @@ impl ThingiversePage {
                             c.state.borrow_mut().page = Some(new_page);
                         }
                         c.fill_results();
-                        c.load_more.enable(has_more);
-                        let info = {
-                            let shown = c.state.borrow().page.as_ref().map(|p| p.hits.len()).unwrap_or(got);
-                            match total {
-                                Some(t) => trf!("{} von {} Ergebnissen", "{} of {} results", shown, t),
-                                None => trf!("{} Ergebnisse", "{} results", shown),
-                            }
+                        c.refresh_ui();
+                        let n = c.state.borrow().page.as_ref().map(|p| p.hits.len()).unwrap_or(got);
+                        let (info, shown) = match total {
+                            Some(t) => (trf!("{} von {} Ergebnissen", "{} of {} results", n, t), trf!("{} von {}", "{} of {}", n, t)),
+                            None => (trf!("{} Ergebnisse", "{} results", n), n.to_string()),
                         };
-                        c.result_info.set_label(&info);
+                        relabel(&c.results_label, &c.results, &trf!("Suchergebnisse: {}", "Search results: {}", shown));
                         if !append {
                             announce(&info);
                         } else {

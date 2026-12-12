@@ -20,6 +20,9 @@ const MAX_COPIES: f64 = 999.0;
 
 #[derive(Clone)]
 pub struct ModelsPage {
+    form: Form,
+    /// What only makes sense for a chosen model.
+    chosen: Form,
     list: ListBox,
     add: Button,
     remove: Button,
@@ -27,8 +30,6 @@ pub struct ModelsPage {
     count: Number,
     plate: Choice,
     filament: Choice,
-    place: Button,
-    settings: Button,
     info: TextCtrl,
     filling: Rc<Cell<bool>>,
 }
@@ -40,15 +41,18 @@ impl ModelsPage {
         let add = row.button(tr("Modelle hinzufügen…", "Add models…"));
         let remove = row.button(tr("Modell entfernen", "Remove model"));
         let duplicate = row.button(tr("Modell duplizieren", "Duplicate model"));
-        let row = form.row();
+        let chosen = form.group(false);
+        let row = chosen.row();
         let count = row.number(tr("Anzahl", "Copies"), 1.0, (1.0, MAX_COPIES), 0);
         let plate = row.choice(tr("Druckplatte Nummer", "Build plate number"), &[], None);
         let filament = row.choice(tr("Filament", "Filament"), &[], None);
-        let row = form.row();
+        let row = chosen.row();
         let place = row.button(tr("Größe und Lage…", "Size and position…"));
         let settings = row.button(tr("Einstellungen nur für dieses Modell…", "Settings for this model only…"));
         let info = form.reading(tr("Angaben zum Modell", "Model details"), 110, false);
         let v = Self {
+            form: *form,
+            chosen,
             list,
             add,
             remove,
@@ -56,8 +60,6 @@ impl ModelsPage {
             count: count.clone(),
             plate,
             filament,
-            place,
-            settings,
             info,
             filling: Default::default(),
         };
@@ -115,8 +117,7 @@ impl ModelsPage {
         }
         app().touch();
         let line = app().project.borrow().objects[i].summary();
-        self.list.set_string(i as u32, &line);
-        self.list.set_selection(i as u32, true);
+        set_line(&self.list, i, &line);
         self.info.change_value(&info_text(&app().project.borrow().objects[i]));
     }
 
@@ -136,13 +137,10 @@ impl ModelsPage {
         self.filling.set(true);
         let i = self.selected();
         let p = app().project.borrow();
-        for b in [&self.duplicate, &self.place, &self.settings] {
-            b.enable(i.is_some());
-        }
-        self.remove.enable(i.is_some() || p.imported.is_some());
-        self.count.ctrl.enable(i.is_some());
-        self.plate.enable(i.is_some());
-        self.filament.enable(i.is_some());
+        self.chosen.show(i.is_some());
+        self.duplicate.show(i.is_some());
+        self.remove.show(i.is_some() || p.imported.is_some());
+        self.form.layout();
         let text = match i.map(|i| &p.objects[i]) {
             Some(o) => {
                 self.count.set(o.count as f64);
@@ -181,7 +179,7 @@ impl ModelsPage {
             }
         };
         app().touch();
-        // the button is about to be disabled when nothing is left
+        // the button is about to disappear when nothing is left
         if app().project.borrow().objects.is_empty() {
             self.add.set_focus();
         }

@@ -84,6 +84,7 @@ pub fn announce(text: &str) {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
+    Thingiverse,
     Models,
     Printer,
     Process,
@@ -92,11 +93,11 @@ pub enum Tab {
     Slice,
     Result,
     Program,
-    Thingiverse,
 }
 
 impl Tab {
     const ALL: [Self; 9] = [
+        Self::Thingiverse,
         Self::Models,
         Self::Printer,
         Self::Process,
@@ -105,11 +106,11 @@ impl Tab {
         Self::Slice,
         Self::Result,
         Self::Program,
-        Self::Thingiverse,
     ];
 
     fn title(self) -> &'static str {
         match self {
+            Self::Thingiverse => "Thingiverse",
             Self::Models => tr("Modelle", "Models"),
             Self::Printer => tr("Drucker und Filament", "Printer and filament"),
             Self::Process => tr("Druckprofil", "Print profile"),
@@ -118,7 +119,6 @@ impl Tab {
             Self::Slice => tr("Slicen", "Slice"),
             Self::Result => tr("Ergebnis", "Result"),
             Self::Program => tr("Optionen", "Options"),
-            Self::Thingiverse => "Thingiverse",
         }
     }
 }
@@ -135,13 +135,16 @@ impl App {
 
     /// Fills the visible tab again after the project was changed from elsewhere.
     pub fn refresh(&self) {
-        let page = {
+        let (page, book) = {
             let main = self.main.borrow();
             let Some(m) = main.as_ref() else { return };
-            m.pages.get(m.book.selection().max(0) as usize).cloned()
+            (m.pages.get(m.book.selection().max(0) as usize).cloned(), m.book)
         };
         if let Some(p) = page {
             p.show();
+        }
+        if platform::focus_is_lost() {
+            book.set_focus();
         }
         self.stale.set(true);
         self.set_title();
@@ -393,13 +396,13 @@ impl App {
         for t in Tab::ALL {
             let form = Form::new(&book);
             let page: Rc<dyn Page> = match t {
+                Tab::Thingiverse => thingiverse::ThingiversePage::new(&form),
                 Tab::Models => models::ModelsPage::new(&form),
                 Tab::Printer => printer::PrinterPage::new(&form),
                 Tab::Process | Tab::Filament | Tab::Machine => profiles::ProfilePage::new(&form, t),
                 Tab::Slice => slicing::SlicePage::new(&form),
                 Tab::Result => slicing::ResultPage::new(&form),
                 Tab::Program => program::ProgramPage::new(&form),
-                Tab::Thingiverse => thingiverse::ThingiversePage::new(&form),
             };
             book.add_page(&form.panel, t.title(), false, None);
             pages.push(page);
@@ -411,6 +414,7 @@ impl App {
         timer.on_tick(move |_| self.poll());
         timer.start(100, false);
 
+        focus_tabs_on_change(&book);
         book.on_page_changed(move |e| {
             // the event also comes from tabs inside a page
             if self.main.borrow().is_some() {
@@ -532,7 +536,7 @@ fn menu_bar() -> MenuBar {
         .build();
     let mut tabs = Menu::builder();
     for (i, t) in Tab::ALL.iter().enumerate() {
-        // On macOS the last tab (Options / Einstellungen) gets Cmd+, in addition to Cmd+8,
+        // On macOS the last tab (Options / Einstellungen) gets Cmd+, instead of Cmd+9,
         // following the platform convention for preferences.
         #[cfg(target_os = "macos")]
         let label = if *t == Tab::Program {

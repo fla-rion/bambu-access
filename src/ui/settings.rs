@@ -2,7 +2,7 @@
 //! field for the selected one. Used for the print, filament and printer profile and for
 //! the settings of single models and height ranges.
 
-use super::widgets::{Form, relabel, set_items, set_list};
+use super::widgets::{Form, relabel, set_items, set_line, set_list};
 use super::{announce, app};
 use crate::engine::i18n::tr;
 use crate::engine::options::{self, Kind, NIL, OptionDef, Page, TABLE, elements};
@@ -150,6 +150,10 @@ pub struct SettingsView {
     choice: Choice,
     check: CheckBox,
     help: TextCtrl,
+    reset: Button,
+    reset_all: Button,
+    /// The last row, for buttons of the page around this view.
+    pub buttons: Form,
     state: Rc<RefCell<State>>,
     /// Set while the program itself fills the fields.
     filling: Rc<Cell<bool>>,
@@ -174,7 +178,7 @@ impl SettingsView {
         let levels = [tr("Einfach", "Simple"), tr("Erweitert", "Advanced"), tr("Alles", "Everything")].map(String::from);
         let level_now = LEVELS.iter().position(|l| *l == app().config.borrow().level);
         let level = top.choice(tr("Umfang", "Detail level"), &levels, level_now.or(Some(0)));
-        let changed_only = form.check(tr("Nur geänderte Einstellungen zeigen", "Show only changed settings"), false);
+        let changed_only = top.check(tr("Nur geänderte zeigen", "Show only changed"), false);
         let list = form.list(tr("Einstellungen", "Settings"), 160, true);
         let (edit_label, edit) = form.text_with_label(tr("Wert", "Value"), false);
         let (multi_label, multi) = form.text_with_label(tr("Wert", "Value"), true);
@@ -201,6 +205,9 @@ impl SettingsView {
             choice,
             check,
             help,
+            reset,
+            reset_all,
+            buttons,
             state: Rc::new(RefCell::new(state)),
             filling: Default::default(),
             on_change,
@@ -380,8 +387,24 @@ impl SettingsView {
         visible(&|on| { self.multi_label.show(on); self.multi.show(on) }, kind == Some(Editor::Multi));
         visible(&|on| { self.choice_label.show(on); self.choice.show(on) }, kind == Some(Editor::Choice));
         visible(&|on| self.check.show(on), kind == Some(Editor::Check));
-        self.form.panel.layout();
+        self.form.layout();
         self.filling.set(false);
+        self.update_buttons();
+    }
+
+    /// There is only something to reset where something was changed.
+    fn update_buttons(&self) {
+        let (one, any) = {
+            let s = self.state.borrow();
+            let key = self.list.get_selection().and_then(|i| s.rows.get(i as usize)).map(|r| r.key);
+            (key.is_some_and(|k| s.changes.contains_key(k)), !s.changes.is_empty())
+        };
+        // a disabled button would swallow the focus
+        if (!one && self.reset.has_focus()) || (!any && self.reset_all.has_focus()) {
+            self.list.set_focus();
+        }
+        self.reset.enable(one);
+        self.reset_all.enable(any);
     }
 
     fn focus_editor(&self) {
@@ -438,8 +461,7 @@ impl SettingsView {
         let s = self.state.borrow();
         let line = s.line(&s.rows[i]);
         if self.list.get_string(i as u32).as_deref() != Some(&line) {
-            self.list.set_string(i as u32, &line);
-            self.list.set_selection(i as u32, true);
+            set_line(&self.list, i, &line);
         }
     }
 
@@ -472,6 +494,7 @@ impl SettingsView {
         if redraw {
             self.update_line(i);
         }
+        self.update_buttons();
         (self.on_change)();
     }
 
@@ -496,7 +519,6 @@ impl SettingsView {
     fn reset_all(&self) {
         let n = self.state.borrow().changes.len();
         if n == 0 {
-            announce(tr("Es gibt keine Änderungen.", "There are no changes."));
             return;
         }
         let question = trf!("Alle geänderten Einstellungen zurücksetzen? Es betrifft: {}", "Reset all changed settings? This affects: {}", n);
