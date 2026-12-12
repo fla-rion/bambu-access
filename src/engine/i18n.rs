@@ -14,6 +14,12 @@ static CURRENT: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_lang(lang: Lang) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
+    // the dialogs of the updater are translated with gettext (patois), from locale/de
+    patois::set_default_domain(env!("CARGO_PKG_NAME"));
+    patois::set_locale(match lang {
+        Lang::De => "de",
+        Lang::En => "en",
+    });
 }
 
 pub fn lang() -> Lang {

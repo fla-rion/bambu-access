@@ -1,0 +1,182 @@
+# Builds the files for one release and signs them for the updater. Called by release.yml
+# (stable, on a version tag) and dev.yml (dev, on every push to master).
+#
+# Produces the artifact "release-files": bambu-access.zip (Windows), bambu-access.dmg (macOS)
+# and a .minisig signature beside each. The names must stay like this: the updater looks for them.
+
+name: Build release files
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: "stable or dev"
+        required: true
+        type: string
+      version:
+        description: "Version tag for stable builds, such as v1.2.0; empty for dev builds"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      MINISIGN_SECRET_KEY:
+        required: false
+
+env:
+  BAMBU_ACCESS_CHANNEL: ${{ inputs.channel }}
+  BAMBU_ACCESS_VERSION: ${{ inputs.version }}
+  BAMBU_ACCESS_PUBKEY: ${{ vars.MINISIGN_PUBLIC_KEY }}
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      # keeps ~/.cargo and target, including the compiled wxWidgets, between runs
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-gnu
+          cache-on-failure: true
+
+      - name: Install MinGW and CMake
+        run: |
+          choco install mingw cmake --no-progress -y
+          echo "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin" >> $env:GITHUB_PATH
+
+      - name: Fetch libclang
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+
+      - name: Build
+        run: cargo build --release --target x86_64-pc-windows-gnu
+
+      - name: Package
+        shell: powershell
+        run: |
+          # the files sit at the top of the zip: the updater unpacks it over the program folder
+          New-Item -ItemType Directory pkg
+          Copy-Item target\x86_64-pc-windows-gnu\release\bambu-access.exe pkg\
+          Copy-Item README.md pkg\
+          Compress-Archive -Path "pkg\*" -DestinationPath bambu-access.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: bambu-access.zip
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin x86_64-apple-darwin
+
+      # keeps ~/.cargo and target, including the compiled wxWidgets, between runs
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+          cache-on-failure: true
+
+      - name: Install build dependencies
+        run: brew install cmake llvm create-dmg
+
+      - name: Set up environment
+        run: |
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> $GITHUB_ENV
+          echo "PATH=$(brew --prefix llvm)/bin:$PATH" >> $GITHUB_ENV
+
+      - name: Build Apple Silicon
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Build Intel
+        run: cargo build --release --target x86_64-apple-darwin
+
+      - name: Create universal binary
+        run: |
+          lipo -create \
+            target/aarch64-apple-darwin/release/bambu-access \
+            target/x86_64-apple-darwin/release/bambu-access \
+            -output target/bambu-access-universal
+
+      - name: Inject version into Info.plist
+        run: |
+          VERSION="${{ inputs.version }}"
+          VERSION="${VERSION#v}"
+          if [ -z "$VERSION" ]; then
+            VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          fi
+          sed "s/\$(CARGO_PKG_VERSION)/$VERSION/g" assets/Info.plist > /tmp/Info.plist
+
+      - name: Assemble .app bundle
+        run: |
+          APP="BambuAccess.app"
+          mkdir -p "$APP/Contents/MacOS"
+          mkdir -p "$APP/Contents/Resources/assets"
+          cp target/bambu-access-universal "$APP/Contents/MacOS/bambu-access"
+          chmod +x "$APP/Contents/MacOS/bambu-access"
+          cp /tmp/Info.plist "$APP/Contents/Info.plist"
+          cp assets/options.json "$APP/Contents/Resources/assets/options.json"
+
+      - name: Create DMG
+        run: |
+          create-dmg \
+            --volname "Bambu Access" \
+            --window-pos 200 120 \
+            --window-size 600 400 \
+            --icon-size 128 \
+            --icon "BambuAccess.app" 150 185 \
+            --hide-extension "BambuAccess.app" \
+            --app-drop-link 450 185 \
+            "bambu-access.dmg" \
+            "BambuAccess.app"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: bambu-access.dmg
+
+  sign:
+    name: Sign
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Sign with minisign
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::warning::MINISIGN_SECRET_KEY is not set. The files stay unsigned and the updater will refuse them."
+            exit 0
+          fi
+          sudo apt-get update -q && sudo apt-get install -y -q minisign
+          umask 077
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          cd files
+          for f in bambu-access.zip bambu-access.dmg; do
+            minisign -S -s "$RUNNER_TEMP/minisign.key" -m "$f" -t "Bambu Access ${{ inputs.channel }} $GITHUB_SHA"
+          done
+          rm -f "$RUNNER_TEMP/minisign.key"
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: files/*

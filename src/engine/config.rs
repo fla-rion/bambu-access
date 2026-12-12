@@ -2,6 +2,7 @@
 
 use crate::platform;
 use super::i18n::Lang;
+use super::update::Channel;
 use super::presets::{Store, Values};
 use super::project::{MAX_FILAMENTS, Project, Slot};
 use serde::{Deserialize, Serialize};
@@ -21,12 +22,22 @@ pub struct Config {
     /// Thingiverse API token (stored in config.json; not a password but
     /// grants full API access to the user's account).
     pub thingiverse_token: Option<String>,
+    /// Releases to update from; None until chosen, then the channel of the build counts.
+    pub update_channel: Option<Channel>,
+    /// Look for an update at every start.
+    pub check_updates: bool,
+}
+
+impl Config {
+    pub fn channel(&self) -> Channel {
+        self.update_channel.unwrap_or_else(Channel::of_build)
+    }
 }
 
 impl Default for Config {
     fn default() -> Self {
         let docs = platform::documents_dir();
-        Self { lang: None, studio_path: String::new(), output_dir: docs.join("Bambu Access"), level: 0, last: None, thingiverse_token: None }
+        Self { lang: None, studio_path: String::new(), output_dir: docs.join("Bambu Access"), level: 0, last: None, thingiverse_token: None, update_channel: None, check_updates: true }
     }
 }
 

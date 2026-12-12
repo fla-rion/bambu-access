@@ -13,6 +13,9 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # Thingiverse integration
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip", "json"] }
 thiserror = "2"
+# auto-updater (GitHub Releases, minisign) and the gettext catalog of its dialogs
+ship-shape = "0.6.1"
+patois = "0.3.3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
