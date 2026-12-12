@@ -6,6 +6,7 @@ mod profiles;
 mod program;
 mod settings;
 mod slicing;
+mod libraries;
 mod thingiverse;
 pub mod widgets;
 
@@ -110,7 +111,7 @@ impl Tab {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Thingiverse => "Thingiverse",
+            Self::Thingiverse => tr("Bibliotheken", "Libraries"),
             Self::Models => tr("Modelle", "Models"),
             Self::Printer => tr("Drucker und Filament", "Printer and filament"),
             Self::Process => tr("Druckprofil", "Print profile"),
@@ -396,7 +397,7 @@ impl App {
         for t in Tab::ALL {
             let form = Form::new(&book);
             let page: Rc<dyn Page> = match t {
-                Tab::Thingiverse => thingiverse::ThingiversePage::new(&form),
+                Tab::Thingiverse => libraries::LibrariesPage::new(&form),
                 Tab::Models => models::ModelsPage::new(&form),
                 Tab::Printer => printer::PrinterPage::new(&form),
                 Tab::Process | Tab::Filament | Tab::Machine => profiles::ProfilePage::new(&form, t),
