@@ -39,6 +39,13 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
 
+      # keeps ~/.cargo and target, including the compiled wxWidgets, between runs
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-gnu
+          cache-on-failure: true
+
       - name: Install MinGW and CMake
         run: |
           choco install mingw cmake --no-progress -y
@@ -75,6 +82,13 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin x86_64-apple-darwin
+
+      # keeps ~/.cargo and target, including the compiled wxWidgets, between runs
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+          cache-on-failure: true
 
       - name: Install build dependencies
         run: brew install cmake llvm create-dmg

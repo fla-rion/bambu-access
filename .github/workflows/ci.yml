@@ -17,6 +17,13 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      # keeps ~/.cargo and target, including the compiled wxWidgets, between runs
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-msvc
+          cache-on-failure: true
+
       - name: Install CMake
         run: choco install cmake --no-progress -y
 
@@ -45,6 +52,13 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      # keeps ~/.cargo and target, including the compiled wxWidgets, between runs
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          cache-on-failure: true
 
       - name: Install build dependencies
         run: brew install cmake llvm
