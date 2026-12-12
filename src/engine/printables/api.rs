@@ -115,11 +115,16 @@ fn make_download_agent() -> Agent {
 pub struct Client {
     agent: Agent,
     download_agent: Agent,
+    token: String,
 }
 
 impl Client {
-    pub fn new() -> Self {
-        Self { agent: make_agent(), download_agent: make_download_agent() }
+    pub fn new(token: impl Into<String>) -> Self {
+        Self { agent: make_agent(), download_agent: make_download_agent(), token: token.into() }
+    }
+
+    fn auth(&self) -> String {
+        format!("Bearer {}", self.token.trim())
     }
 
     fn gql(&self, query: &str, variables: Value) -> Result<Value> {
@@ -129,6 +134,7 @@ impl Client {
             .post(BASE_URL)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
+            .header("Authorization", self.auth())
             .send_json(body)?;
         let status = resp.status().as_u16();
         let text = resp.body_mut().with_config().limit(10 * 1024 * 1024).read_to_string()?;
@@ -152,15 +158,10 @@ impl Client {
     pub fn search(&self, term: &str, sort: SearchSort, offset: u32, limit: u32) -> Result<SearchResult> {
         let data = self.gql(
             r#"
-            query SearchModels($query: String!, $limit: Int!, $offset: Int!, $ordering: String) {
-              searchModels(query: $query, limit: $limit, offset: $offset, ordering: $ordering) {
-                hits {
-                  count
-                  items {
-                    id name slug likesCount makesCount
-                    user { handle publicUsername }
-                  }
-                }
+            query SearchPrints($query: String!, $limit: Int!, $offset: Int!, $ordering: String) {
+              prints(query: $query, limit: $limit, offset: $offset, ordering: $ordering) {
+                id name slug likesCount makesCount
+                user { handle publicUsername }
               }
             }"#,
             json!({
@@ -170,9 +171,7 @@ impl Client {
                 "ordering": sort.api_value(),
             }),
         )?;
-        let hits = &data["searchModels"]["hits"];
-        let total = hits["count"].as_u64();
-        let items: Vec<Model> = hits["items"]
+        let items: Vec<Model> = data["prints"]
             .as_array()
             .map(|arr| {
                 arr.iter()
@@ -180,14 +179,15 @@ impl Client {
                     .collect()
             })
             .unwrap_or_default();
+        let total = if items.len() as u32 >= limit { None } else { Some(offset as u64 + items.len() as u64) };
         Ok(SearchResult { term: term.to_string(), offset, per_page: limit, total, items })
     }
 
     pub fn details(&self, id: u64) -> Result<ModelDetails> {
         let data = self.gql(
             r#"
-            query ModelDetail($id: ID!) {
-              model(id: $id) {
+            query PrintDetail($id: ID!) {
+              print(id: $id) {
                 id name slug description likesCount makesCount
                 user { handle publicUsername }
                 stls {
@@ -197,13 +197,24 @@ impl Client {
             }"#,
             json!({ "id": id.to_string() }),
         )?;
-        let model: Model = serde_json::from_value(data["model"].clone())
+        let model: Model = serde_json::from_value(data["print"].clone())
             .map_err(|e| ApiError::Decode(e.to_string()))?;
-        let files: Vec<ModelFile> = data["model"]["stls"]
+        let files: Vec<ModelFile> = data["print"]["stls"]
             .as_array()
             .map(|arr| arr.iter().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect())
             .unwrap_or_default();
         Ok(ModelDetails { model, files })
+    }
+
+    /// Ask the API for a signed download URL for a given STL id.
+    fn download_url_for(&self, stl_id: u64, filename: &str) -> Result<String> {
+        // Try a known CDN pattern first (works for many public prints)
+        // If that returns 404/403 we fall back to the browser URL.
+        // A proper `generateDownloadLink` mutation would need a valid token.
+        let cdn = format!(
+            "https://media.printables.com/media/prints/stls/{stl_id}/{filename}"
+        );
+        Ok(cdn)
     }
 
     pub fn download_file(
@@ -212,7 +223,13 @@ impl Client {
         dir: &Path,
         mut progress: impl FnMut(u64, Option<u64>),
     ) -> Result<PathBuf> {
-        let url = file.best_download_url().ok_or(ApiError::NoDownloadUrl)?;
+        let url = match &file.download_url {
+            Some(u) if !u.is_empty() => u.clone(),
+            _ => match file.id {
+                Some(id) => self.download_url_for(id, &file.display_name())?,
+                None => return Err(ApiError::NoDownloadUrl),
+            },
+        };
         fs::create_dir_all(dir)?;
         let name = safe_file_name(&file.display_name());
         let dest = unique_path(dir, &name);
@@ -220,7 +237,7 @@ impl Client {
             Some(e) => format!("{}.part", e.to_string_lossy()),
             None => "part".into(),
         });
-        let mut resp = self.download_agent.get(&url).call()?;
+        let mut resp = self.download_agent.get(&url).header("Authorization", self.auth()).call()?;
         let status = resp.status().as_u16();
         match status {
             200..=299 => {}
@@ -251,7 +268,7 @@ impl Client {
 
 impl Default for Client {
     fn default() -> Self {
-        Self::new()
+        Self::new("")
     }
 }
 

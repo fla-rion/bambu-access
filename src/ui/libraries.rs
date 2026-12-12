@@ -38,11 +38,16 @@ impl Source {
 pub struct LibrariesPage {
     form: Form,
     source: Choice,
-    // Thingiverse auth group (hidden when Printables selected)
+    // Thingiverse auth group
     tv_auth: Form,
     tv_token: TextCtrl,
     tv_apply: Button,
     tv_browser: Button,
+    // Printables auth group
+    p_auth: Form,
+    p_token: TextCtrl,
+    p_apply: Button,
+    p_sign_out: Button,
     // common search / results
     content: Form,
     search_field: TextCtrl,
@@ -52,6 +57,7 @@ pub struct LibrariesPage {
     open_details: Button,
     load_more: Button,
     tv_sign_out: Button,
+    p_publish: Button,
     // state
     state: Rc<RefCell<PageState>>,
     filling: Rc<Cell<bool>>,
@@ -63,7 +69,7 @@ struct PageState {
     tv_page: Option<SearchPage>,
     tv_sign_in_cancel: Option<Arc<AtomicBool>>,
     p_page: Option<SearchResult>,
-    p_client: PClient,
+    p_client: Option<PClient>,
 }
 
 impl Default for PageState {
@@ -74,7 +80,7 @@ impl Default for PageState {
             tv_page: None,
             tv_sign_in_cancel: None,
             p_page: None,
-            p_client: PClient::new(),
+            p_client: None,
         }
     }
 }
@@ -95,6 +101,16 @@ impl LibrariesPage {
         let tv_apply = token_row.button(tr("Token übernehmen", "Apply token"));
         let tv_browser = token_row.button(tr("Im Browser anmelden…", "Sign in with browser…"));
 
+        // ── Printables auth ──────────────────────────────────────────────────
+        let p_auth = form.group(false);
+        let p_row = p_auth.row();
+        let p_token = p_row.text(
+            tr("API-Token von printables.com/account/api-keys", "API token from printables.com/account/api-keys"),
+            "",
+        );
+        let p_apply = p_row.button(tr("Token übernehmen", "Apply token"));
+        let p_sign_out = p_row.button(tr("Abmelden (Printables)", "Sign out (Printables)"));
+
         // ── Search / results ─────────────────────────────────────────────────
         let content = form.group(true);
         let search_row = content.row();
@@ -107,6 +123,7 @@ impl LibrariesPage {
         let open_details = btn_row.button(tr("Details öffnen", "Open details"));
         let load_more = btn_row.button(tr("Mehr laden", "Load more"));
         let tv_sign_out = btn_row.button(tr("Abmelden (Thingiverse)", "Sign out (Thingiverse)"));
+        let p_publish = btn_row.button(tr("Auf Printables veröffentlichen…", "Publish on Printables…"));
 
         let state: Rc<RefCell<PageState>> = Rc::new(RefCell::new(PageState::default()));
         let filling = Rc::new(Cell::new(false));
@@ -118,6 +135,10 @@ impl LibrariesPage {
             tv_token,
             tv_apply,
             tv_browser,
+            p_auth,
+            p_token,
+            p_apply,
+            p_sign_out,
             content,
             search_field,
             sort,
@@ -126,6 +147,7 @@ impl LibrariesPage {
             open_details,
             load_more,
             tv_sign_out,
+            p_publish,
             state: state.clone(),
             filling: filling.clone(),
         };
@@ -150,6 +172,21 @@ impl LibrariesPage {
         tv_browser.on_click(move |_| c.do_tv_sign_in_browser());
 
         let c = v.clone();
+        p_apply.on_click(move |_| c.do_p_apply_token());
+
+        let c = v.clone();
+        p_sign_out.on_click(move |_| {
+            c.state.borrow_mut().p_client = None;
+            c.state.borrow_mut().p_page = None;
+            app().config.borrow_mut().printables_token = None;
+            let _ = app().config.borrow().save();
+            relabel(&c.results_label, &c.results, tr("Suchergebnisse", "Search results"));
+            c.fill_results();
+            c.refresh_ui();
+            announce(tr("Abgemeldet.", "Signed out."));
+        });
+
+        let c = v.clone();
         tv_sign_out.on_click(move |_| {
             c.state.borrow_mut().tv_client = None;
             c.state.borrow_mut().tv_page = None;
@@ -160,6 +197,8 @@ impl LibrariesPage {
             c.refresh_ui();
             announce(tr("Abgemeldet.", "Signed out."));
         });
+
+        p_publish.on_click(move |_| { shell_open("https://www.printables.com/upload", ""); });
 
         let c = v.clone();
         search_btn.on_click(move |_| c.do_search(0));
@@ -267,6 +306,8 @@ impl LibrariesPage {
         let src = self.current_source();
         let tv_signed_in = self.state.borrow().tv_client.is_some();
 
+        let p_signed_in = self.state.borrow().p_client.is_some();
+
         let (has_results, has_more) = match src {
             Source::Thingiverse => match &self.state.borrow().tv_page {
                 Some(p) => (!p.hits.is_empty(), p.has_more()),
@@ -278,10 +319,10 @@ impl LibrariesPage {
             },
         };
 
-        // Thingiverse auth group only when TV is selected
         self.tv_browser.show(crate::engine::thingiverse::oauth::client_id().is_some());
         match src {
             Source::Thingiverse => {
+                self.p_auth.show(false);
                 if tv_signed_in {
                     let leaving = self.tv_token.has_focus() || self.tv_apply.has_focus() || self.tv_browser.has_focus();
                     if leaving { self.search_field.set_focus(); }
@@ -297,8 +338,19 @@ impl LibrariesPage {
             }
             Source::Printables => {
                 self.tv_auth.show(false);
-                self.content.show(true);
                 self.tv_sign_out.show(false);
+                if p_signed_in {
+                    let leaving = self.p_token.has_focus() || self.p_apply.has_focus();
+                    if leaving { self.search_field.set_focus(); }
+                    self.p_auth.show(false);
+                    self.content.show(true);
+                } else {
+                    let leaving = self.p_sign_out.has_focus();
+                    if leaving { self.p_token.set_focus(); }
+                    self.p_auth.show(true);
+                    self.content.show(false);
+                }
+                self.p_sign_out.show(p_signed_in);
             }
         }
 
@@ -308,8 +360,39 @@ impl LibrariesPage {
         self.load_more.show(has_more);
         self.open_details.show(has_results);
         self.open_details.enable(self.results.get_selection().is_some());
+        self.p_publish.show(src == Source::Printables && p_signed_in);
         self.content.layout();
         self.form.layout();
+    }
+
+    fn do_p_apply_token(&self) {
+        let token = self.p_token.get_value().trim().to_string();
+        if token.is_empty() {
+            announce(tr("Kein Token eingegeben.", "No token entered."));
+            return;
+        }
+        self.p_token.change_value("");
+        let client = PClient::new(token.clone());
+        let c = self.clone();
+        app().spawn(
+            move || client.search("benchy", PSort::Relevant, 0, 1),
+            || {},
+            move |result| match result {
+                Some(Ok(_)) => {
+                    c.state.borrow_mut().p_client = Some(PClient::new(token.clone()));
+                    app().config.borrow_mut().printables_token = Some(token);
+                    let _ = app().config.borrow().save();
+                    c.refresh_ui();
+                    announce(tr("Printables-Token akzeptiert. Du kannst jetzt suchen.", "Printables token accepted. You can now search."));
+                }
+                Some(Err(e)) => {
+                    c.refresh_ui();
+                    announce(&format!("{}: {e}", tr("Token ungültig", "Invalid token")));
+                }
+                None => {}
+            },
+        );
+        announce(tr("Token wird geprüft…", "Checking token…"));
     }
 
     fn do_tv_apply_token(&self) {
@@ -435,7 +518,11 @@ impl LibrariesPage {
                 );
             }
             Source::Printables => {
-                let client = self.state.borrow().p_client.clone();
+                let Some(client) = self.state.borrow().p_client.clone() else {
+                    announce(tr("Melde dich zuerst bei Printables an.", "Sign in to Printables first."));
+                    self.p_token.set_focus();
+                    return;
+                };
                 let append = offset_or_page > 0;
                 let offset = offset_or_page;
                 let sort = self.current_p_sort();
@@ -520,7 +607,7 @@ impl LibrariesPage {
             }
             Source::Printables => {
                 let Some(id) = self.selected_p_id() else { return };
-                let client = self.state.borrow().p_client.clone();
+                let Some(client) = self.state.borrow().p_client.clone() else { return };
                 let c = self.clone();
                 app().spawn(
                     move || client.details(id),
@@ -539,10 +626,15 @@ impl LibrariesPage {
 
 impl Page for LibrariesPage {
     fn show(&self) {
-        // Restore saved Thingiverse token on first show
+        // Restore saved tokens on first show
         if self.state.borrow().tv_client.is_none() {
             if let Some(token) = app().config.borrow().thingiverse_token.clone() {
                 self.state.borrow_mut().tv_client = Some(TVClient::new(token));
+            }
+        }
+        if self.state.borrow().p_client.is_none() {
+            if let Some(token) = app().config.borrow().printables_token.clone() {
+                self.state.borrow_mut().p_client = Some(PClient::new(token));
             }
         }
         self.refresh_ui();
@@ -716,7 +808,10 @@ fn spawn_p_download(
     model_url: Option<String>,
 ) {
     let download_dir = app().config.borrow().output_dir.join("Printables");
-    let client = page.state.borrow().p_client.clone();
+    let Some(client) = page.state.borrow().p_client.clone() else {
+        announce(tr("Nicht angemeldet.", "Not signed in."));
+        return;
+    };
     let total = files.len();
     let page = page.clone();
 
