@@ -1,6 +1,7 @@
 //! Everything that works without a window: profiles, models, slicing, results.
 
 pub mod config;
+pub mod downloads;
 pub mod i18n;
 pub mod job;
 pub mod mesh;

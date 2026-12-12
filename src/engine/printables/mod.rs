@@ -1,4 +1,4 @@
-//! Printables.com search and download — GraphQL client and data models.
+//! Printables.com search and details — GraphQL client and data models.
 
 pub mod api;
 pub mod models;

@@ -1,5 +1,6 @@
-//! Tab "Bibliotheken": suchen und herunterladen aus Thingiverse und Printables.
+//! Tab "Bibliotheken": suchen in Thingiverse und Printables, herunterladen aus Thingiverse.
 
+use super::downloads;
 use super::models::open as models_open;
 use super::widgets::*;
 use super::{Page, Tab, announce, app};
@@ -43,11 +44,6 @@ pub struct LibrariesPage {
     tv_token: TextCtrl,
     tv_apply: Button,
     tv_browser: Button,
-    // Printables auth group
-    p_auth: Form,
-    p_token: TextCtrl,
-    p_apply: Button,
-    p_sign_out: Button,
     // common search / results
     content: Form,
     search_field: TextCtrl,
@@ -70,7 +66,8 @@ struct PageState {
     tv_page: Option<SearchPage>,
     tv_sign_in_cancel: Option<Arc<AtomicBool>>,
     p_page: Option<SearchResult>,
-    p_client: Option<PClient>,
+    /// Printables needs no sign-in.
+    p_client: PClient,
 }
 
 impl Default for PageState {
@@ -81,7 +78,7 @@ impl Default for PageState {
             tv_page: None,
             tv_sign_in_cancel: None,
             p_page: None,
-            p_client: None,
+            p_client: PClient::new(),
         }
     }
 }
@@ -101,16 +98,6 @@ impl LibrariesPage {
         );
         let tv_apply = token_row.button(tr("Token übernehmen", "Apply token"));
         let tv_browser = token_row.button(tr("Im Browser anmelden…", "Sign in with browser…"));
-
-        // ── Printables auth ──────────────────────────────────────────────────
-        let p_auth = form.group(false);
-        let p_row = p_auth.row();
-        let p_token = p_row.text(
-            tr("API-Token von printables.com/account/api-keys", "API token from printables.com/account/api-keys"),
-            "",
-        );
-        let p_apply = p_row.button(tr("Token übernehmen", "Apply token"));
-        let p_sign_out = p_row.button(tr("Abmelden (Printables)", "Sign out (Printables)"));
 
         // ── Search / results ─────────────────────────────────────────────────
         let content = form.group(true);
@@ -137,10 +124,6 @@ impl LibrariesPage {
             tv_token,
             tv_apply,
             tv_browser,
-            p_auth,
-            p_token,
-            p_apply,
-            p_sign_out,
             content,
             search_field,
             sort,
@@ -175,21 +158,6 @@ impl LibrariesPage {
         tv_browser.on_click(move |_| c.do_tv_sign_in_browser());
 
         let c = v.clone();
-        p_apply.on_click(move |_| c.do_p_apply_token());
-
-        let c = v.clone();
-        p_sign_out.on_click(move |_| {
-            c.state.borrow_mut().p_client = None;
-            c.state.borrow_mut().p_page = None;
-            app().config.borrow_mut().printables_token = None;
-            let _ = app().config.borrow().save();
-            relabel(&c.results_label, &c.results, tr("Suchergebnisse", "Search results"));
-            c.fill_results();
-            c.refresh_ui();
-            announce(tr("Abgemeldet.", "Signed out."));
-        });
-
-        let c = v.clone();
         tv_sign_out.on_click(move |_| {
             c.state.borrow_mut().tv_client = None;
             c.state.borrow_mut().tv_page = None;
@@ -202,7 +170,7 @@ impl LibrariesPage {
         });
 
         tv_publish.on_click(move |_| { shell_open("https://www.thingiverse.com/thing:add", ""); });
-        p_publish.on_click(move |_| { shell_open("https://www.printables.com/upload", ""); });
+        p_publish.on_click(move |_| { shell_open("https://www.printables.com/model/create", ""); });
 
         let c = v.clone();
         search_btn.on_click(move |_| c.do_search(0));
@@ -310,8 +278,6 @@ impl LibrariesPage {
         let src = self.current_source();
         let tv_signed_in = self.state.borrow().tv_client.is_some();
 
-        let p_signed_in = self.state.borrow().p_client.is_some();
-
         let (has_results, has_more) = match src {
             Source::Thingiverse => match &self.state.borrow().tv_page {
                 Some(p) => (!p.hits.is_empty(), p.has_more()),
@@ -326,7 +292,6 @@ impl LibrariesPage {
         self.tv_browser.show(crate::engine::thingiverse::oauth::client_id().is_some());
         match src {
             Source::Thingiverse => {
-                self.p_auth.show(false);
                 if tv_signed_in {
                     let leaving = self.tv_token.has_focus() || self.tv_apply.has_focus() || self.tv_browser.has_focus();
                     if leaving { self.search_field.set_focus(); }
@@ -343,18 +308,7 @@ impl LibrariesPage {
             Source::Printables => {
                 self.tv_auth.show(false);
                 self.tv_sign_out.show(false);
-                if p_signed_in {
-                    let leaving = self.p_token.has_focus() || self.p_apply.has_focus();
-                    if leaving { self.search_field.set_focus(); }
-                    self.p_auth.show(false);
-                    self.content.show(true);
-                } else {
-                    let leaving = self.p_sign_out.has_focus();
-                    if leaving { self.p_token.set_focus(); }
-                    self.p_auth.show(true);
-                    self.content.show(false);
-                }
-                self.p_sign_out.show(p_signed_in);
+                self.content.show(true);
             }
         }
 
@@ -365,39 +319,9 @@ impl LibrariesPage {
         self.open_details.show(has_results);
         self.open_details.enable(self.results.get_selection().is_some());
         self.tv_publish.show(src == Source::Thingiverse && tv_signed_in);
-        self.p_publish.show(src == Source::Printables && p_signed_in);
+        self.p_publish.show(src == Source::Printables);
         self.content.layout();
         self.form.layout();
-    }
-
-    fn do_p_apply_token(&self) {
-        let token = self.p_token.get_value().trim().to_string();
-        if token.is_empty() {
-            announce(tr("Kein Token eingegeben.", "No token entered."));
-            return;
-        }
-        self.p_token.change_value("");
-        let client = PClient::new(token.clone());
-        let c = self.clone();
-        app().spawn(
-            move || client.search("benchy", PSort::Relevant, 0, 1),
-            || {},
-            move |result| match result {
-                Some(Ok(_)) => {
-                    c.state.borrow_mut().p_client = Some(PClient::new(token.clone()));
-                    app().config.borrow_mut().printables_token = Some(token);
-                    let _ = app().config.borrow().save();
-                    c.refresh_ui();
-                    announce(tr("Printables-Token akzeptiert. Du kannst jetzt suchen.", "Printables token accepted. You can now search."));
-                }
-                Some(Err(e)) => {
-                    c.refresh_ui();
-                    announce(&format!("{}: {e}", tr("Token ungültig", "Invalid token")));
-                }
-                None => {}
-            },
-        );
-        announce(tr("Token wird geprüft…", "Checking token…"));
     }
 
     fn do_tv_apply_token(&self) {
@@ -523,11 +447,7 @@ impl LibrariesPage {
                 );
             }
             Source::Printables => {
-                let Some(client) = self.state.borrow().p_client.clone() else {
-                    announce(tr("Melde dich zuerst bei Printables an.", "Sign in to Printables first."));
-                    self.p_token.set_focus();
-                    return;
-                };
+                let client = self.state.borrow().p_client.clone();
                 let append = offset_or_page > 0;
                 let offset = offset_or_page;
                 let sort = self.current_p_sort();
@@ -612,13 +532,12 @@ impl LibrariesPage {
             }
             Source::Printables => {
                 let Some(id) = self.selected_p_id() else { return };
-                let Some(client) = self.state.borrow().p_client.clone() else { return };
-                let c = self.clone();
+                let client = self.state.borrow().p_client.clone();
                 app().spawn(
                     move || client.details(id),
                     || {},
                     move |result| match result {
-                        Some(Ok(details)) => p_details_dialog(&details, &c),
+                        Some(Ok(details)) => p_details_dialog(&details),
                         Some(Err(e)) => announce(&format!("{}: {e}", tr("Fehler beim Laden", "Failed to load"))),
                         None => {}
                     },
@@ -631,15 +550,10 @@ impl LibrariesPage {
 
 impl Page for LibrariesPage {
     fn show(&self) {
-        // Restore saved tokens on first show
+        // Restore the saved token on first show
         if self.state.borrow().tv_client.is_none() {
             if let Some(token) = app().config.borrow().thingiverse_token.clone() {
                 self.state.borrow_mut().tv_client = Some(TVClient::new(token));
-            }
-        }
-        if self.state.borrow().p_client.is_none() {
-            if let Some(token) = app().config.borrow().printables_token.clone() {
-                self.state.borrow_mut().p_client = Some(PClient::new(token));
             }
         }
         self.refresh_ui();
@@ -751,13 +665,14 @@ fn spawn_tv_download(
 
 // ── Printables details dialog ────────────────────────────────────────────────
 
-fn p_details_dialog(details: &ModelDetails, page: &LibrariesPage) {
+/// Printables hands out download links only to a browser, so the files are
+/// listed here and downloaded on the website.
+fn p_details_dialog(details: &ModelDetails) {
     let model = &details.model;
     let title = model.title();
-    let url = model.web_url();
+    let url = model.files_url();
     let description = model.description.as_deref().map(p_html_to_text).unwrap_or_default();
     let files = details.files.clone();
-    let page = page.clone();
 
     dialog(&app().frame(), &title, (680, 520), false, move |form, d| {
         if !description.is_empty() {
@@ -765,107 +680,50 @@ fn p_details_dialog(details: &ModelDetails, page: &LibrariesPage) {
             t.change_value(&description);
         }
         let file_items: Vec<String> = files.iter().map(|f| format!("{} — {}", f.display_name(), f.size_text())).collect();
-        let file_list = form.list(tr("Dateien (Eingabe = laden)", "Files (Enter = download)"), 160, false);
+        let file_list = form.list(tr("Dateien (Eingabe = im Browser herunterladen)", "Files (Enter = download in browser)"), 160, false);
         set_list(&file_list, &file_items, Some(0));
+        let web_btn = form.row().button(tr("Im Browser herunterladen…", "Download in browser…"));
+        web_btn.enable(url.is_some());
 
-        let btn_row = form.row();
-        let dl_btn = btn_row.button(tr("Datei laden", "Download file"));
-        let web_btn = btn_row.button(tr("Auf Printables öffnen", "Open on Printables"));
-
-        let url_hook = url.clone();
-        let url_dl = url.clone();
-        let files_h = files.clone();
-        let page_h = page.clone();
+        let open = move || {
+            let Some(u) = &url else { return };
+            // before the browser can save anything
+            let watched = downloads::expect();
+            if !shell_open(u, "") {
+                announce(tr("Der Browser lässt sich nicht öffnen.", "The browser cannot be opened."));
+                return;
+            }
+            // closed because models are only added while no dialog is open
+            d.end_modal(ID_OK);
+            announce(if watched {
+                tr(
+                    "Printables wird im Browser geöffnet. Lade die Datei dort herunter und kehre hierher zurück, dann wird sie hinzugefügt.",
+                    "Opening Printables in the browser. Download the file there and return here, then it is added.",
+                )
+            } else {
+                tr(
+                    "Printables wird im Browser geöffnet. Lade die Datei dort herunter und füge sie hier mit Strg+O hinzu.",
+                    "Opening Printables in the browser. Download the file there, then add it here with Ctrl+O.",
+                )
+            });
+        };
+        let open_h = open.clone();
         file_list.on_char_hook(move |e| {
             if let WindowEventData::Keyboard(k) = &e {
                 if k.get_key_code() == Some(WXK_RETURN) {
-                    if let Some(f) = file_list.get_selection().and_then(|i| files_h.get(i as usize)) {
-                        spawn_p_download(vec![f.clone()], d, &page_h, url_hook.clone());
-                    }
+                    open_h();
                     return;
                 }
             }
             e.skip(true);
         });
-        let files_d = files.clone();
-        let page_d = page.clone();
-        dl_btn.on_click(move |_| {
-            if let Some(f) = file_list.get_selection().and_then(|i| files_d.get(i as usize)) {
-                spawn_p_download(vec![f.clone()], d, &page_d, url_dl.clone());
-            } else {
-                announce(tr("Keine Datei ausgewählt.", "No file selected."));
-            }
-        });
-        if let Some(u) = url {
-            web_btn.on_click(move |_| { shell_open(&u, ""); });
-        } else {
-            web_btn.enable(false);
-        }
+        web_btn.on_click(move |_| open());
         file_list.set_focus();
         Box::new(|| true)
     });
 }
 
-fn spawn_p_download(
-    files: Vec<crate::engine::printables::models::ModelFile>,
-    dialog_win: Dialog,
-    page: &LibrariesPage,
-    model_url: Option<String>,
-) {
-    let download_dir = app().config.borrow().output_dir.join("Printables");
-    let Some(client) = page.state.borrow().p_client.clone() else {
-        announce(tr("Nicht angemeldet.", "Not signed in."));
-        return;
-    };
-    let total = files.len();
-    let page = page.clone();
-
-    app().spawn(
-        move || -> Result<Vec<PathBuf>, String> {
-            let mut paths = Vec::new();
-            for file in &files {
-                match client.download_file(file, &download_dir, |_, _| {}) {
-                    Ok(p) => paths.push(p),
-                    Err(crate::engine::printables::api::ApiError::Forbidden) => {
-                        // Download requires a Printables account — offer browser fallback
-                        return Err(tr(
-                            "Diese Datei erfordert ein Printables-Konto. Öffne das Modell im Browser und lade es dort herunter.",
-                            "This file requires a Printables account. Open the model in the browser and download it there.",
-                        ).to_string());
-                    }
-                    Err(e) => return Err(format!("{}: {e}", file.display_name())),
-                }
-            }
-            Ok(paths)
-        },
-        || {},
-        move |result| match result {
-            Some(Ok(paths)) => {
-                finish_download(Some(Ok(paths)), dialog_win, &page);
-            }
-            Some(Err(msg)) => {
-                // If it's the auth error, offer to open in browser
-                if let Some(url) = &model_url {
-                    let url = url.clone();
-                    let text = format!("{msg}\n\n{}", tr("Jetzt im Browser öffnen?", "Open in browser now?"));
-                    let title = tr("Download nicht möglich", "Download not possible");
-                    if ask(&app().frame(), title, &text, tr("Im Browser öffnen", "Open in browser"), tr("Schließen", "Close")) == Some(true) {
-                        shell_open(&url, "");
-                    }
-                } else {
-                    announce(&format!("{}: {msg}", tr("Download fehlgeschlagen", "Download failed")));
-                }
-            }
-            None => {}
-        },
-    );
-    announce(&trf!(
-        "{} {} werden geladen…", "Downloading {} {}…",
-        total, if total == 1 { tr("Datei", "file") } else { tr("Dateien", "files") }
-    ));
-}
-
-// ── Shared download finish ───────────────────────────────────────────────────
+// ── Download finish ───────────────────────────────────────────────────
 
 fn finish_download(result: Option<Result<Vec<PathBuf>, String>>, dialog_win: Dialog, page: &LibrariesPage) {
     match result {

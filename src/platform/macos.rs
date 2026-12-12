@@ -32,6 +32,11 @@ pub fn focus_is_lost() -> bool {
     false
 }
 
+/// Only needed on Windows, where NVDA ignores announcements of windows in the background.
+pub fn is_foreground(_frame: &wxdragon::prelude::Frame) -> bool {
+    true
+}
+
 pub fn announce_live_region(_line: &wxdragon::prelude::StaticText) {
     // TODO(macos): post NSAccessibilityAnnouncementRequestedNotification so
     // VoiceOver speaks the text automatically.
@@ -79,6 +84,12 @@ pub fn app_data_dir() -> PathBuf {
 pub fn documents_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(|h| Path::new(&h).join("Documents"))
+        .unwrap_or_default()
+}
+
+pub fn downloads_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(|h| Path::new(&h).join("Downloads"))
         .unwrap_or_default()
 }
 

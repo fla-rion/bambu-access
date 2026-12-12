@@ -80,6 +80,11 @@ impl Model {
             _ => None,
         }
     }
+
+    /// The page of the website on which the files can be downloaded.
+    pub fn files_url(&self) -> Option<String> {
+        self.web_url().map(|u| format!("{u}/files"))
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -91,12 +96,6 @@ pub struct ModelFile {
     pub name: Option<String>,
     #[serde(rename = "fileSize", deserialize_with = "lenient_u64")]
     pub file_size: Option<u64>,
-    /// Direct CDN download URL, if the API returns it.
-    #[serde(rename = "downloadUrl", deserialize_with = "lenient_string")]
-    pub download_url: Option<String>,
-    /// Nested inside displayProperties.
-    #[serde(rename = "filePreviewPath", deserialize_with = "lenient_string")]
-    pub file_preview_path: Option<String>,
 }
 
 impl ModelFile {
@@ -113,27 +112,6 @@ impl ModelFile {
             Some(b) => format!("{b} B"),
             None => "?".to_string(),
         }
-    }
-
-    pub fn is_model(&self) -> bool {
-        let name = self.display_name().to_lowercase();
-        name.ends_with(".stl") || name.ends_with(".obj") || name.ends_with(".3mf")
-    }
-
-    /// Best available download URL: explicit field first, then CDN path constructed from id+name.
-    pub fn best_download_url(&self) -> Option<String> {
-        if let Some(url) = &self.download_url {
-            if !url.is_empty() {
-                return Some(url.clone());
-            }
-        }
-        // Fallback: construct media CDN URL from file id and name
-        if let (Some(id), Some(name)) = (self.id, &self.name) {
-            return Some(format!(
-                "https://media.printables.com/media/prints/stls/{id}/{name}"
-            ));
-        }
-        None
     }
 }
 

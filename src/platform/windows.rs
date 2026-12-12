@@ -1,9 +1,12 @@
 //! Windows-specific platform implementations.
 
 use crate::engine::i18n::Lang;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
-use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW, SendMessageW};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible, MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW, SendMessageW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
@@ -44,6 +47,14 @@ pub fn focus_is_lost() -> bool {
         let w = GetFocus();
         !w.is_null() && (IsWindowVisible(w) == 0 || IsWindowEnabled(w) == 0)
     }
+}
+
+/// True if the user is working in this very window, not in a dialog or another program.
+pub fn is_foreground(frame: &wxdragon::prelude::Frame) -> bool {
+    use wxdragon::prelude::WxWidget;
+    // SAFETY: takes no arguments; the handle is only compared
+    let front = unsafe { GetForegroundWindow() };
+    !front.is_null() && front == frame.get_handle()
 }
 
 /// Installed copies of Bambu Studio according to the Windows registry.
@@ -90,6 +101,23 @@ pub fn documents_dir() -> PathBuf {
     std::env::var_os("USERPROFILE").map(|p| Path::new(&p).join("Documents")).unwrap_or_default()
 }
 
+/// Asks Windows, because the folder can be moved to another drive.
+pub fn downloads_dir() -> PathBuf {
+    let mut p = std::ptr::null_mut();
+    // SAFETY: on success `p` is a zero-terminated text; it is copied and then freed as documented,
+    // also after a failure
+    let known = unsafe {
+        let ok = SHGetKnownFolderPath(&FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut p) >= 0 && !p.is_null();
+        let text = ok.then(|| {
+            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+            std::ffi::OsString::from_wide(std::slice::from_raw_parts(p, len))
+        });
+        CoTaskMemFree(p as _);
+        text
+    };
+    known.map(PathBuf::from).unwrap_or_else(|| std::env::var_os("USERPROFILE").map(|p| Path::new(&p).join("Downloads")).unwrap_or_default())
+}
+
 pub fn spawn_error_detail(e: &std::io::Error) -> String {
     use crate::trf;
     trf!(
@@ -97,4 +125,12 @@ pub fn spawn_error_detail(e: &std::io::Error) -> String {
         "Windows says: {}\n\nCheck the path on the Options tab.",
         e
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn download_folder_is_found() {
+        assert!(super::downloads_dir().is_dir(), "{:?}", super::downloads_dir());
+    }
 }

@@ -1,5 +1,6 @@
 //! The window: tabs, menu, announcements and everything the tabs share.
 
+mod downloads;
 mod models;
 mod printer;
 mod profiles;

@@ -356,7 +356,7 @@ pub fn safe_file_name(name: &str) -> String {
     if s.is_empty() { "download".to_string() } else { s }
 }
 
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
+pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let first = dir.join(name);
     if !first.exists() {
         return first;
