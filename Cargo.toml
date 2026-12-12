@@ -10,6 +10,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 wxdragon = "0.9.25"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# Thingiverse integration
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip", "json"] }
+thiserror = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

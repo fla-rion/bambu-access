@@ -172,7 +172,7 @@ pub fn shortcuts() {
          Überall:\n\
          Tab und Umschalt+Tab: zum nächsten oder vorigen Feld\n\
          Strg+Tab und Strg+Umschalt+Tab: zum nächsten oder vorigen Reiter\n\
-         Strg+1 bis Strg+8: direkt zu einem Reiter\n\
+         Strg+1 bis Strg+9: direkt zu einem Reiter\n\
          Alt oder F10: Menü\n\
          F1: diese Hilfe\n\
          \n\
@@ -207,7 +207,7 @@ pub fn shortcuts() {
          Everywhere:\n\
          Tab and Shift+Tab: next or previous field\n\
          Ctrl+Tab and Ctrl+Shift+Tab: next or previous tab\n\
-         Ctrl+1 to Ctrl+8: go to a tab directly\n\
+         Ctrl+1 to Ctrl+9: go to a tab directly\n\
          Alt or F10: menu\n\
          F1: this help\n\
          \n\

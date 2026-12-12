@@ -6,6 +6,7 @@ mod profiles;
 mod program;
 mod settings;
 mod slicing;
+mod thingiverse;
 pub mod widgets;
 
 use crate::engine::config::{self, Config};
@@ -91,10 +92,11 @@ pub enum Tab {
     Slice,
     Result,
     Program,
+    Thingiverse,
 }
 
 impl Tab {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Models,
         Self::Printer,
         Self::Process,
@@ -103,6 +105,7 @@ impl Tab {
         Self::Slice,
         Self::Result,
         Self::Program,
+        Self::Thingiverse,
     ];
 
     fn title(self) -> &'static str {
@@ -115,6 +118,7 @@ impl Tab {
             Self::Slice => tr("Slicen", "Slice"),
             Self::Result => tr("Ergebnis", "Result"),
             Self::Program => tr("Optionen", "Options"),
+            Self::Thingiverse => "Thingiverse",
         }
     }
 }
@@ -395,6 +399,7 @@ impl App {
                 Tab::Slice => slicing::SlicePage::new(&form),
                 Tab::Result => slicing::ResultPage::new(&form),
                 Tab::Program => program::ProgramPage::new(&form),
+                Tab::Thingiverse => thingiverse::ThingiversePage::new(&form),
             };
             book.add_page(&form.panel, t.title(), false, None);
             pages.push(page);

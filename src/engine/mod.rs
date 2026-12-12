@@ -10,5 +10,6 @@ pub mod project;
 pub mod report;
 #[cfg(windows)]
 pub mod step;
+pub mod thingiverse;
 pub mod studio;
 pub mod threemf;
