@@ -8,6 +8,10 @@ license = "AGPL-3.0-only"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+wxdragon = "0.9.25"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -17,12 +21,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.55"
-wxdragon = "0.9.25"
-zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 debug = false
 strip = true
 
 [build-dependencies]
+# embed-manifest is Windows-only but is a pure-Rust crate; guarded in build.rs
 embed-manifest = "1.5.1"
