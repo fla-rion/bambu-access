@@ -37,33 +37,34 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-gnu
+          targets: x86_64-pc-windows-msvc
 
       # keeps ~/.cargo and target, including the compiled wxWidgets, between runs
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          key: x86_64-pc-windows-gnu
+          key: x86_64-pc-windows-msvc
           cache-on-failure: true
 
-      - name: Install MinGW and CMake
-        run: |
-          choco install mingw cmake --no-progress -y
-          echo "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin" >> $env:GITHUB_PATH
+      # MSVC like ci.yml: with the GNU target, wxdragon-sys does not find wxmsw33u_adv on the
+      # runners. The Visual Studio on windows-latest is enough; .cargo/config.toml links the
+      # C runtime statically, so users need no Visual C++ Redistributable.
+      - name: Install CMake
+        run: choco install cmake --no-progress -y
 
       - name: Fetch libclang
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 
       - name: Build
-        run: cargo build --release --target x86_64-pc-windows-gnu
+        run: cargo build --release --target x86_64-pc-windows-msvc
 
       - name: Package
         shell: powershell
         run: |
           # the files sit at the top of the zip: the updater unpacks it over the program folder
           New-Item -ItemType Directory pkg
-          Copy-Item target\x86_64-pc-windows-gnu\release\bambu-access.exe pkg\
+          Copy-Item target\x86_64-pc-windows-msvc\release\bambu-access.exe pkg\
           Copy-Item README.md pkg\
           Compress-Archive -Path "pkg\*" -DestinationPath bambu-access.zip
 

@@ -1,3 +1,8 @@
 # wxdragon-sys braucht libclang zum Erzeugen der Bindings (siehe scripts/setup.ps1).
 [env]
 LIBCLANG_PATH = { value = "tools/libclang", relative = true }
+
+# Links the C runtime into the program for MSVC builds (CI and releases), so that it starts
+# without the Visual C++ Redistributable. wxdragon-sys builds wxWidgets to match.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

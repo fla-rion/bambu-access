@@ -77,6 +77,7 @@ cargo test --release --lib
 
 ## Build details
 
+- CI and releases build Windows with `x86_64-pc-windows-msvc`: with GNU, wxdragon-sys does not find `wxmsw33u_adv` on the GitHub runners. `.cargo/config.toml` sets `+crt-static` for MSVC, so the exe needs no Visual C++ Redistributable; check with `dumpbin /dependents` that it does not import `vcruntime140.dll`. Local GNU builds still work.
 - `build.rs` embeds the Windows manifest (common controls v6, DPI) and links libstdc++/winpthread statically for Windows-GNU targets. After linking changes on Windows, check with `objdump -p` that the exe does not import `libstdc++-6.dll`.
 - Platform-specific code lives in `src/platform/`: `windows.rs` and `macos.rs` each implement `system_lang`, `fatal_error`, `announce_live_region`, `mark_tab`, `focus_is_lost`, `is_foreground`, `studio_candidates`, `studio_data_dir`, `app_data_dir`, `documents_dir`, `downloads_dir`, `spawn_error_detail`, `shell_open`, `open_with`, `protect_secret`, `reveal_secret`, `forget_secret`.
 - On macOS the program file is `BambuStudio.app/Contents/MacOS/BambuStudio` and the profiles are in `Contents/Resources/profiles`; `studio::detect` also accepts the `.app` bundle itself.
