@@ -153,6 +153,12 @@ jobs:
     needs: [windows, macos]
     runs-on: ubuntu-latest
     steps:
+      # for assets/minisign.pub, the key build.rs falls back to without MINISIGN_PUBLIC_KEY
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: assets
+          path: src
+
       - uses: actions/download-artifact@v4
         with:
           path: files
@@ -173,6 +179,11 @@ jobs:
           echo "$MINISIGN_SHA256  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP"
           minisign="$RUNNER_TEMP/minisign-linux/x86_64/minisign"
+          # the same key build.rs built into the program: the variable, else assets/minisign.pub
+          pubkey="$BAMBU_ACCESS_PUBKEY"
+          if [ -z "$pubkey" ]; then
+            pubkey="$(grep -v '^untrusted comment' src/assets/minisign.pub | sed '/^[[:space:]]*$/d' | head -n1 | tr -d '\r')"
+          fi
           umask 077
           printf '%s\n' "$MINISIGN_SECRET_KEY" | tr -d '\r' > "$RUNNER_TEMP/minisign.key"
           cd files
@@ -180,7 +191,7 @@ jobs:
             # minisign 2 would write .minisig2, but the updater looks for .minisig
             "$minisign" -S -s "$RUNNER_TEMP/minisign.key" -m "$f" -x "$f.minisig" -t "Bambu Access ${{ inputs.channel }} $GITHUB_SHA"
             # the key built into the program must accept the signature, or no update would install
-            "$minisign" -V -P "$BAMBU_ACCESS_PUBKEY" -m "$f" -x "$f.minisig"
+            "$minisign" -V -P "$pubkey" -m "$f" -x "$f.minisig"
           done
           rm -f "$RUNNER_TEMP/minisign.key"
           ls -l

@@ -19,31 +19,58 @@ use super::models::{Image, SearchPage, Thing, ThingDetails, ThingFile, lenient_v
 
 pub const BASE_URL: &str = "https://api.thingiverse.com";
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum ApiError {
-    #[error("API-Token wurde abgelehnt. Gib ihn erneut ein. / API token was rejected. Enter it again.")]
     Unauthorized,
-    #[error("Zugriff verweigert. / Access forbidden.")]
     Forbidden,
-    #[error("Nicht gefunden. / Not found.")]
     NotFound,
-    #[error("Thingiverse drosselt die Anfragen. Warte eine Minute. / Thingiverse is rate-limiting. Wait a minute.")]
     RateLimited,
-    #[error("Serverfehler {status}: {message}")]
     Http { status: u16, message: String },
-    #[error("Netzwerkfehler: {0} / Network error: {0}")]
     Network(String),
-    #[error("Unerwartete Antwort: {0} / Unexpected response: {0}")]
     Decode(String),
-    #[error("Dateifehler: {0} / File error: {0}")]
-    Io(#[from] io::Error),
-    #[error("Diese Datei hat keinen Downloadlink. / This file has no download link.")]
+    Io(io::Error),
     NoDownloadUrl,
-    #[error(
-        "Cloudflare hat die Anfrage blockiert. Warte kurz und versuche es erneut. / \
-         Cloudflare blocked the request. Wait and try again."
-    )]
     Blocked,
+}
+
+/// In the language that is set, like every other text a screen reader speaks.
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::engine::i18n::tr;
+        use crate::trf;
+        let text = match self {
+            Self::Unauthorized => tr("API-Token wurde abgelehnt. Gib ihn erneut ein.", "API token was rejected. Enter it again.").into(),
+            Self::Forbidden => tr("Zugriff verweigert.", "Access forbidden.").into(),
+            Self::NotFound => tr("Nicht gefunden.", "Not found.").into(),
+            Self::RateLimited => tr("Thingiverse drosselt die Anfragen. Warte eine Minute.", "Thingiverse is rate-limiting. Wait a minute.").into(),
+            Self::Http { status, message } => trf!("Serverfehler {}: {}", "Server error {}: {}", status, message),
+            Self::Network(m) => trf!("Netzwerkfehler: {}", "Network error: {}", m),
+            Self::Decode(m) => trf!("Unerwartete Antwort: {}", "Unexpected response: {}", m),
+            Self::Io(e) => trf!("Dateifehler: {}", "File error: {}", e),
+            Self::NoDownloadUrl => tr("Diese Datei hat keinen Downloadlink.", "This file has no download link.").into(),
+            Self::Blocked => tr(
+                "Cloudflare hat die Anfrage blockiert. Warte kurz und versuche es erneut.",
+                "Cloudflare blocked the request. Wait and try again.",
+            )
+            .into(),
+        };
+        f.write_str(&text)
+    }
+}
+
+impl std::error::Error for ApiError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for ApiError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
 }
 
 impl From<ureq::Error> for ApiError {

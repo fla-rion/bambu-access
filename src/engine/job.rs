@@ -128,9 +128,12 @@ pub fn settings(p: &Project, store: &Store) -> Result<Settings, Problem> {
 }
 
 pub fn io_problem(path: &Path, e: std::io::Error) -> Problem {
-    let hint = match e.raw_os_error() {
-        Some(112 | 39) => tr("Auf dem Laufwerk ist kein Platz mehr.", "There is no space left on the drive."),
-        Some(5) => tr("Für diesen Ordner fehlt die Schreibberechtigung.", "There is no write permission for this folder."),
+    // by kind, not by number: the numbers differ between Windows and macOS
+    let hint = match e.kind() {
+        std::io::ErrorKind::StorageFull => tr("Auf dem Laufwerk ist kein Platz mehr.", "There is no space left on the drive."),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
+            tr("Für diesen Ordner fehlt die Schreibberechtigung.", "There is no write permission for this folder.")
+        }
         _ => "",
     };
     Problem::new(
@@ -293,7 +296,8 @@ fn events(p: &Project) -> Value {
         .map(|e| match e.kind {
             EventKind::Pause => json!({"type": "PausePrint", "print_z": e.z, "color": "", "extruder": 1, "extra": ""}),
             EventKind::Filament(n) => {
-                let color = p.filaments.get(n - 1).map_or("", |f| &f.color);
+                // `check` refuses 0 and numbers past the end; a hand-edited file must not crash here
+                let color = n.checked_sub(1).and_then(|i| p.filaments.get(i)).map_or("", |f| &f.color);
                 json!({"type": "ToolChange", "print_z": e.z, "color": color, "extruder": n, "extra": ""})
             }
         })

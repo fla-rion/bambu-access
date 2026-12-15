@@ -15,21 +15,34 @@ use super::models::{Model, ModelDetails, ModelFile, SearchResult};
 
 pub const BASE_URL: &str = "https://api.printables.com/graphql/";
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum ApiError {
-    #[error("Printables meldet: {0} / Printables says: {0}")]
     GraphQl(String),
-    #[error("Zugriff verweigert. / Access denied.")]
     Forbidden,
-    #[error("Nicht gefunden. / Not found.")]
     NotFound,
-    #[error("Serverfehler {status}: {message} / Server error {status}: {message}")]
     Http { status: u16, message: String },
-    #[error("Netzwerkfehler: {0} / Network error: {0}")]
     Network(String),
-    #[error("Unerwartete Antwort: {0} / Unexpected response: {0}")]
     Decode(String),
 }
+
+/// In the language that is set, like every other text a screen reader speaks.
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::engine::i18n::tr;
+        use crate::trf;
+        let text = match self {
+            Self::GraphQl(m) => trf!("Printables meldet: {}", "Printables says: {}", m),
+            Self::Forbidden => tr("Zugriff verweigert.", "Access denied.").into(),
+            Self::NotFound => tr("Nicht gefunden.", "Not found.").into(),
+            Self::Http { status, message } => trf!("Serverfehler {}: {}", "Server error {}: {}", status, message),
+            Self::Network(m) => trf!("Netzwerkfehler: {}", "Network error: {}", m),
+            Self::Decode(m) => trf!("Unerwartete Antwort: {}", "Unexpected response: {}", m),
+        };
+        f.write_str(&text)
+    }
+}
+
+impl std::error::Error for ApiError {}
 
 impl From<ureq::Error> for ApiError {
     fn from(e: ureq::Error) -> Self {

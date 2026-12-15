@@ -13,10 +13,6 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-#[cfg(windows)]
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-#[cfg(windows)]
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use wxdragon::prelude::*;
 
 const GAP: i32 = 6;
@@ -446,20 +442,6 @@ pub fn choose_dir(parent: &dyn WxWidget, title: &str, dir: &Path) -> Option<Path
 }
 
 /// Opens a file, folder or URL with the platform's default handler.
-pub fn shell_open(target: &str, _args: &str) -> bool {
-    #[cfg(windows)]
-    {
-        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let (verb, file, args) = (wide("open"), wide(target), wide(_args));
-        // SAFETY: all pointers are to zero-terminated strings that outlive the call
-        let r = unsafe {
-            ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), std::ptr::null(), SW_SHOWNORMAL)
-        };
-        r as usize > 32
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // `open` is a standard macOS command that delegates to the right app.
-        std::process::Command::new("open").arg(target).spawn().is_ok()
-    }
+pub fn shell_open(target: &str, args: &str) -> bool {
+    platform::shell_open(target, args)
 }

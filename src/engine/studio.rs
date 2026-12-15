@@ -80,28 +80,47 @@ impl Missing {
 pub fn detect(custom: Option<&Path>) -> Result<Studio, Missing> {
     match custom.filter(|p| !p.as_os_str().is_empty()) {
         Some(p) => {
-            let exe_name = studio_exe_name();
-            let exe = if p.is_dir() { p.join(exe_name) } else { p.to_path_buf() };
-            let named = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(exe_name));
-            if named && exe.is_file() { check(exe) } else { Err(Missing::WrongPath(p.into())) }
+            let exe = if p.is_dir() { exe_in(p) } else { Some(p.to_path_buf()) };
+            let named = |exe: &Path| exe.file_name().is_some_and(|n| STUDIO_EXE_NAMES.iter().any(|x| n.eq_ignore_ascii_case(x)));
+            match exe {
+                Some(exe) if named(&exe) && exe.is_file() => check(exe),
+                _ => Err(Missing::WrongPath(p.into())),
+            }
         }
         None => platform::studio_candidates().into_iter().find(|p| p.is_file()).map_or(Err(Missing::NotInstalled), check),
     }
 }
 
-fn studio_exe_name() -> &'static str {
-    if cfg!(windows) { "bambu-studio.exe" } else { "bambu-studio" }
+/// Names of the program file. On macOS the app bundle holds `BambuStudio`; older notes and
+/// self-built versions use `bambu-studio`.
+#[cfg(windows)]
+const STUDIO_EXE_NAMES: &[&str] = &["bambu-studio.exe"];
+#[cfg(not(windows))]
+const STUDIO_EXE_NAMES: &[&str] = &["BambuStudio", "bambu-studio"];
+
+/// The program file in a chosen folder, or in a chosen app bundle (`BambuStudio.app`).
+fn exe_in(dir: &Path) -> Option<PathBuf> {
+    let bundle = dir.join("Contents").join("MacOS");
+    let dirs = [dir.to_path_buf(), bundle];
+    dirs.iter().flat_map(|d| STUDIO_EXE_NAMES.iter().map(move |n| d.join(n))).find(|p| p.is_file())
+}
+
+/// Where the printer profiles may be: beside the program on Windows
+/// (`resources\profiles`), in `Contents/Resources/profiles` of the app bundle on macOS.
+fn profile_dirs(exe: &Path) -> Vec<PathBuf> {
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    let mut dirs = vec![dir.join("resources").join("profiles")];
+    if let Some(contents) = dir.parent().filter(|_| dir.file_name().is_some_and(|n| n == "MacOS")) {
+        dirs.insert(0, contents.join("Resources").join("profiles"));
+    }
+    dirs
 }
 
 fn check(exe: PathBuf) -> Result<Studio, Missing> {
-    let profiles = exe
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("resources")
-        .join("profiles");
-    if !profiles.is_dir() {
-        return Err(Missing::NoProfiles(profiles));
-    }
+    let dirs = profile_dirs(&exe);
+    let Some(profiles) = dirs.iter().find(|d| d.is_dir()).cloned() else {
+        return Err(Missing::NoProfiles(dirs.into_iter().next().unwrap_or_default()));
+    };
     let version = platform::studio_installed_version(&exe);
     Ok(Studio { exe, profiles, version })
 }
@@ -245,6 +264,40 @@ mod tests {
         assert!(matches!(e, Missing::WrongPath(_)));
         assert!(e.problem().text.contains("gibt-es-nicht"));
         assert!(detect(Some(Path::new("/bin/sh"))).is_err());
+    }
+
+    /// Builds the layout of an installation in a temporary folder.
+    fn fake_install(parts: &[&str], profiles: &[&str]) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("bambu-access-studio-{}-{}", std::process::id(), parts.join("-").replace('/', "_")));
+        let _ = std::fs::remove_dir_all(&root);
+        let exe = parts.iter().fold(root.clone(), |p, x| p.join(x));
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        std::fs::create_dir_all(profiles.iter().fold(root.clone(), |p, x| p.join(x))).unwrap();
+        (root, exe)
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn mac_app_bundle_is_found() {
+        let (root, exe) = fake_install(&["BambuStudio.app", "Contents", "MacOS", "BambuStudio"], &["BambuStudio.app", "Contents", "Resources", "profiles"]);
+        let bundle = root.join("BambuStudio.app");
+        for given in [exe.clone(), bundle] {
+            let s = detect(Some(&given)).unwrap_or_else(|e| panic!("{given:?}: {e:?}"));
+            assert_eq!(s.exe, exe);
+            assert!(s.profiles.ends_with("Contents/Resources/profiles"), "{:?}", s.profiles);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn profiles_beside_the_program_are_found() {
+        let name = if cfg!(windows) { "bambu-studio.exe" } else { "bambu-studio" };
+        let (root, exe) = fake_install(&["Bambu Studio", name], &["Bambu Studio", "resources", "profiles"]);
+        let s = detect(Some(&root.join("Bambu Studio"))).unwrap();
+        assert_eq!(s.exe, exe);
+        assert!(s.profiles.ends_with("resources/profiles") || s.profiles.ends_with(r"resources\profiles"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

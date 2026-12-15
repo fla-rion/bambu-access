@@ -5,8 +5,8 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible, MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW, SendMessageW};
+use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, ShellExecuteW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible, MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW, SW_SHOWNORMAL, SendMessageW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
@@ -125,6 +125,70 @@ pub fn spawn_error_detail(e: &std::io::Error) -> String {
         "Windows says: {}\n\nCheck the path on the Options tab.",
         e
     )
+}
+
+/// Opens a file, folder or URL with the default handler. `args` go to a program as they are.
+pub fn shell_open(target: &str, args: &str) -> bool {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (verb, file, args) = (wide("open"), wide(target), wide(args));
+    // SAFETY: all pointers are to zero-terminated strings that outlive the call
+    let r = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), std::ptr::null(), SW_SHOWNORMAL)
+    };
+    r as usize > 32
+}
+
+/// Opens `file` in the program `exe`.
+pub fn open_with(exe: &Path, file: &Path) -> bool {
+    shell_open(&exe.to_string_lossy(), &format!("\"{}\"", file.display()))
+}
+
+/// Encrypts a secret for the Windows user who is signed in (DPAPI), as hex text for the
+/// config file. Other users and other computers cannot read it.
+pub fn protect_secret(_name: &str, secret: &str) -> Option<String> {
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData};
+    let mut data = secret.as_bytes().to_vec();
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_mut_ptr() };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: `input` points to `data`, which lives through the call; the optional pointers are
+    // null; `out` receives memory from LocalAlloc that `take_blob` frees
+    let ok = unsafe {
+        CryptProtectData(&input, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+    };
+    let bytes = take_blob(ok != 0, out)?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Decrypts what `protect_secret` wrote.
+pub fn reveal_secret(_name: &str, stored: &str) -> Option<String> {
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData};
+    if stored.len() % 2 != 0 {
+        return None;
+    }
+    let mut data = (0..stored.len()).step_by(2).map(|i| u8::from_str_radix(stored.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()?;
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_mut_ptr() };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: as in `protect_secret`
+    let ok = unsafe {
+        CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+    };
+    String::from_utf8(take_blob(ok != 0, out)?).ok()
+}
+
+/// Nothing to remove: the encrypted text lives in the config file only.
+pub fn forget_secret(_name: &str) {}
+
+/// Copies the result of a DPAPI call and frees it.
+fn take_blob(ok: bool, out: windows_sys::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB) -> Option<Vec<u8>> {
+    if out.pbData.is_null() {
+        return None;
+    }
+    // SAFETY: on success DPAPI hands over `cbData` bytes at `pbData`, allocated with LocalAlloc
+    unsafe {
+        let bytes = ok.then(|| std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec());
+        windows_sys::Win32::Foundation::LocalFree(out.pbData.cast());
+        bytes
+    }
 }
 
 #[cfg(test)]

@@ -16,6 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::api::{ApiError, Client};
+use crate::engine::i18n::tr;
+use crate::trf;
 
 pub const CALLBACK_PORT: u16 = 47824;
 const AUTHORIZE_URL: &str = "https://www.thingiverse.com/login/oauth/authorize";
@@ -31,24 +33,45 @@ pub fn redirect_uri() -> String {
     format!("http://127.0.0.1:{CALLBACK_PORT}/callback")
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum SignInError {
-    #[error("Browser-Anmeldung ist in dieser Version nicht eingerichtet. Füge deinen API-Token manuell ein. / Browser sign-in is not set up. Paste your API token manually.")]
     NotConfigured,
-    #[error("Port {CALLBACK_PORT} ist belegt: {0}")]
     PortInUse(io::Error),
-    #[error("Browser konnte nicht geöffnet werden: {0} / Could not open browser: {0}")]
     Browser(String),
-    #[error("Zeitüberschreitung. Versuche es erneut. / Timed out. Try again.")]
     TimedOut,
-    #[error("Abgebrochen. / Cancelled.")]
     Canceled,
-    #[error("Zugriff wurde nicht gewährt: {0} / Access was not granted: {0}")]
     Denied(String),
-    #[error("Token gehört einer anderen App. / Token belongs to another app.")]
     WrongApp,
-    #[error("Token konnte nicht geprüft werden: {0} / Token check failed: {0}")]
-    Api(#[from] ApiError),
+    Api(ApiError),
+}
+
+/// In the language that is set, like every other text a screen reader speaks.
+impl std::fmt::Display for SignInError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::NotConfigured => tr(
+                "Die Anmeldung im Browser ist in dieser Ausgabe nicht eingerichtet. Füge deinen API-Token selbst ein.",
+                "Browser sign-in is not set up in this build. Paste your API token yourself.",
+            )
+            .into(),
+            Self::PortInUse(e) => trf!("Port {} ist belegt: {}", "Port {} is in use: {}", CALLBACK_PORT, e),
+            Self::Browser(e) => trf!("Der Browser lässt sich nicht öffnen: {}", "The browser cannot be opened: {}", e),
+            Self::TimedOut => tr("Zeitüberschreitung. Versuche es erneut.", "Timed out. Try again.").into(),
+            Self::Canceled => tr("Abgebrochen.", "Cancelled.").into(),
+            Self::Denied(e) => trf!("Zugriff wurde nicht gewährt: {}", "Access was not granted: {}", e),
+            Self::WrongApp => tr("Der Token gehört zu einer anderen App.", "The token belongs to another app.").into(),
+            Self::Api(e) => trf!("Der Token lässt sich nicht prüfen: {}", "The token cannot be checked: {}", e),
+        };
+        f.write_str(&text)
+    }
+}
+
+impl std::error::Error for SignInError {}
+
+impl From<ApiError> for SignInError {
+    fn from(e: ApiError) -> Self {
+        Self::Api(e)
+    }
 }
 
 pub struct SignedIn {
@@ -79,19 +102,7 @@ pub fn sign_in(cancel: &AtomicBool, timeout: Duration) -> Result<SignedIn, SignI
 }
 
 fn open_browser(url: &str) -> Result<(), SignInError> {
-    #[cfg(windows)]
-    {
-        crate::ui::widgets::shell_open(url, "");
-        Ok(())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(url)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| SignInError::Browser(e.to_string()))
-    }
+    if crate::platform::shell_open(url, "") { Ok(()) } else { Err(SignInError::Browser(url.into())) }
 }
 
 fn bind_with_retry() -> Result<TcpListener, SignInError> {

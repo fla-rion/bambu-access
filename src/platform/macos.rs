@@ -55,18 +55,23 @@ pub fn announce_live_region(_line: &wxdragon::prelude::StaticText) {
 
 pub fn studio_candidates() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").unwrap_or_default();
-    vec![
-        // Standard installation path
-        PathBuf::from("/Applications/BambuStudio.app/Contents/MacOS/bambu-studio"),
-        // User-local installation (drag-and-drop into ~/Applications)
-        Path::new(&home).join("Applications/BambuStudio.app/Contents/MacOS/bambu-studio"),
-    ]
+    // /Applications, or ~/Applications for an installation of one user. The program file of
+    // the bundle is `BambuStudio`; `bambu-studio` is kept for self-built versions.
+    let bundles = [PathBuf::from("/Applications/BambuStudio.app"), Path::new(&home).join("Applications/BambuStudio.app")];
+    bundles
+        .iter()
+        .flat_map(|b| ["BambuStudio", "bambu-studio"].map(|n| b.join("Contents/MacOS").join(n)))
+        .collect()
 }
 
-pub fn studio_installed_version(_exe: &Path) -> Option<String> {
-    // macOS has no central registry; version is in the app bundle's Info.plist.
-    // Not required for the core workflow; return None for now.
-    None
+/// `CFBundleShortVersionString` from the Info.plist of the app bundle.
+pub fn studio_installed_version(exe: &Path) -> Option<String> {
+    let plist = exe.parent()?.parent()?.join("Info.plist");
+    let text = std::fs::read_to_string(plist).ok()?;
+    let after = &text[text.find("<key>CFBundleShortVersionString</key>")?..];
+    let start = after.find("<string>")? + "<string>".len();
+    let end = after[start..].find("</string>")? + start;
+    Some(after[start..end].trim().to_string()).filter(|v| !v.is_empty())
 }
 
 pub fn studio_data_dir() -> Option<PathBuf> {
@@ -100,4 +105,53 @@ pub fn spawn_error_detail(e: &std::io::Error) -> String {
         "macOS says: {}\n\nCheck the path on the Options tab.",
         e
     )
+}
+
+/// Opens a file, folder or URL with the default handler. `open` cannot pass arguments to a
+/// program; use `open_with` for that.
+pub fn shell_open(target: &str, _args: &str) -> bool {
+    std::process::Command::new("open").arg(target).spawn().is_ok()
+}
+
+/// Opens `file` in the program `exe`: through its app bundle, so that a running Bambu Studio
+/// gets the file instead of a second copy starting.
+pub fn open_with(exe: &Path, file: &Path) -> bool {
+    let bundle = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
+    let mut cmd = match bundle {
+        Some(b) => {
+            let mut c = std::process::Command::new("open");
+            c.arg("-a").arg(b).arg(file);
+            c
+        }
+        None => {
+            let mut c = std::process::Command::new(exe);
+            c.arg(file);
+            c
+        }
+    };
+    cmd.spawn().is_ok()
+}
+
+/// Service name of the entries of this program in the keychain.
+const KEYCHAIN_SERVICE: &str = "io.github.ui-hater.bambu-access";
+
+/// Puts a secret into the keychain of the user. The config file only keeps the word
+/// "keychain", so that it is clear where the secret is.
+pub fn protect_secret(name: &str, secret: &str) -> Option<String> {
+    security_framework::passwords::set_generic_password(KEYCHAIN_SERVICE, name, secret.as_bytes()).ok()?;
+    Some("keychain".into())
+}
+
+/// Reads what `protect_secret` put into the keychain.
+pub fn reveal_secret(name: &str, stored: &str) -> Option<String> {
+    if stored != "keychain" {
+        return None;
+    }
+    let bytes = security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, name).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// Removes the secret from the keychain, for example after signing out.
+pub fn forget_secret(name: &str) {
+    let _ = security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, name);
 }

@@ -45,10 +45,10 @@ impl ProgramPage {
         });
         let row = form.row();
         let path = row.text(
-            tr("Pfad zu bambu-studio.exe, leer für automatische Suche", "Path to bambu-studio.exe, empty to search automatically"),
+            &trf!("Pfad zu {}, leer für automatische Suche", "Path to {}, empty to search automatically", STUDIO_FILE),
             "",
         );
-        let browse = row.button(tr("bambu-studio.exe auswählen…", "Choose bambu-studio.exe…"));
+        let browse = row.button(&choose_label());
         let check = row.button(tr("Pfad übernehmen und prüfen", "Apply and check path"));
         let get = form.button(tr("Bambu Studio herunterladen", "Download Bambu Studio"));
         let state = form.reading(tr("Gefundenes Bambu Studio", "Bambu Studio that was found"), 130, true);
@@ -122,9 +122,25 @@ impl Page for ProgramPage {
     }
 }
 
+/// The program file the user is asked for.
+#[cfg(windows)]
+const STUDIO_FILE: &str = "bambu-studio.exe";
+#[cfg(not(windows))]
+const STUDIO_FILE: &str = "BambuStudio.app";
+
+#[cfg(windows)]
+const STUDIO_FILTER: &str = "bambu-studio.exe|bambu-studio.exe|*.exe|*.exe";
+// app bundles are folders: no filter, `studio::detect` also takes the bundle itself
+#[cfg(not(windows))]
+const STUDIO_FILTER: &str = "*|*";
+
+fn choose_label() -> String {
+    trf!("{} auswählen…", "Choose {}…", STUDIO_FILE)
+}
+
 fn choose_exe(parent: &dyn WxWidget) -> Option<PathBuf> {
-    let title = tr("bambu-studio.exe auswählen", "Choose bambu-studio.exe");
-    open_files(parent, title, "bambu-studio.exe|bambu-studio.exe|*.exe|*.exe", false).into_iter().next()
+    let title = trf!("{} auswählen", "Choose {}", STUDIO_FILE);
+    open_files(parent, &title, STUDIO_FILTER, false).into_iter().next()
 }
 
 pub fn download() {
@@ -141,7 +157,7 @@ pub fn missing_dialog(parent: &dyn WxWidget) {
     let closed = dialog(parent, &title, (620, 380), false, move |form, d| {
         let text = form.reading(tr("Was ist passiert", "What happened"), 150, true);
         text.change_value(&format!("{}\n\n{}", p.title, p.text));
-        let choose = form.button(tr("bambu-studio.exe auswählen…", "Choose bambu-studio.exe…"));
+        let choose = form.button(&choose_label());
         let get = form.button(tr("Bambu Studio herunterladen", "Download Bambu Studio"));
         let again = form.button(tr("Automatisch suchen", "Search automatically"));
         choose.on_click(move |_| {

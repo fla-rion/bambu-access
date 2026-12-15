@@ -276,11 +276,20 @@ impl PrinterPage {
         if app().project.borrow().filaments.len() < 2 {
             return;
         }
-        app().project.borrow_mut().remove_filament(i);
+        let dropped = app().project.borrow_mut().remove_filament(i);
         app().touch();
         self.slots.set_focus();
         self.fill(Some(i));
-        announce(&trf!("Filament {} entfernt", "Filament {} removed", i + 1));
+        if dropped == 0 {
+            announce(&trf!("Filament {} entfernt", "Filament {} removed", i + 1));
+        } else {
+            announce(&trf!(
+                "Filament {} entfernt. Gelöschte Filamentwechsel darauf: {}.",
+                "Filament {} removed. Deleted filament changes to it: {}.",
+                i + 1,
+                dropped
+            ));
+        }
     }
 
     fn take_from_studio(&self) {

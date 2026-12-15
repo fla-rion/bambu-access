@@ -109,7 +109,7 @@ impl ThingiversePage {
         sign_out.on_click(move |_| {
             c.state.borrow_mut().client = None;
             c.state.borrow_mut().page = None;
-            app().config.borrow_mut().thingiverse_token = None;
+            app().config.borrow_mut().set_thingiverse_token(None);
             let _ = app().config.borrow().save();
             relabel(&c.results_label, &c.results, tr("Suchergebnisse", "Search results"));
             c.fill_results();
@@ -233,7 +233,7 @@ impl ThingiversePage {
                         let name = user.display_name().unwrap_or_else(|| "?".to_string());
                         let client = Client::new(token.clone());
                         c.state.borrow_mut().client = Some(client);
-                        app().config.borrow_mut().thingiverse_token = Some(token);
+                        app().config.borrow_mut().set_thingiverse_token(Some(token));
                         let _ = app().config.borrow().save();
                         c.refresh_ui();
                         announce(&trf!("Angemeldet als {}.", "Signed in as {}.", name));
@@ -272,7 +272,7 @@ impl ThingiversePage {
                         let name = signed_in.user_name.unwrap_or_else(|| "?".to_string());
                         let client = Client::new(token.clone());
                         c.state.borrow_mut().client = Some(client);
-                        app().config.borrow_mut().thingiverse_token = Some(token);
+                        app().config.borrow_mut().set_thingiverse_token(Some(token));
                         let _ = app().config.borrow().save();
                         c.refresh_ui();
                         announce(&trf!("Angemeldet als {}.", "Signed in as {}.", name));
@@ -394,7 +394,7 @@ impl Page for ThingiversePage {
     fn show(&self) {
         // Restore saved token on first show
         if self.state.borrow().client.is_none() {
-            if let Some(token) = app().config.borrow().thingiverse_token.clone() {
+            if let Some(token) = app().config.borrow().thingiverse_token() {
                 self.state.borrow_mut().client = Some(Client::new(token));
             }
         }
@@ -476,7 +476,7 @@ fn spawn_download(
     dialog_win: Dialog,
     page: &ThingiversePage,
 ) {
-    let Some(token) = app().config.borrow().thingiverse_token.clone() else {
+    let Some(token) = app().config.borrow().thingiverse_token() else {
         announce(tr("Nicht angemeldet.", "Not signed in."));
         return;
     };

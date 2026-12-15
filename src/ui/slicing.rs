@@ -506,7 +506,7 @@ impl ResultPage {
         studio.on_click(|_| {
             let Some(s) = app().need_studio() else { return };
             let Some(f) = result_file() else { return };
-            if !shell_open(&s.exe.to_string_lossy(), &format!("\"{}\"", f.display())) {
+            if !crate::platform::open_with(&s.exe, &f) {
                 error(&app().frame(), &not_opened(&s.exe));
             }
         });

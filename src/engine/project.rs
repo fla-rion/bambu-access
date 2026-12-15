@@ -284,7 +284,7 @@ impl Project {
         }
         for e in &self.events {
             if let EventKind::Filament(n) = e.kind
-                && n > self.filaments.len()
+                && (n == 0 || n > self.filaments.len())
             {
                 return Err(trf!(
                     "Ein Filamentwechsel verwendet Filament {}, das es nicht gibt.",
@@ -309,21 +309,28 @@ impl Project {
         super::presets::file_name(&stem.unwrap_or_else(|| tr("Druck", "Print").into()))
     }
 
-    pub fn remove_filament(&mut self, index: usize) {
+    /// Models on the removed filament move to filament 1. Changes to the removed filament are
+    /// deleted, because a change to filament 1 instead would print in a colour nobody chose.
+    /// Returns the number of deleted changes.
+    pub fn remove_filament(&mut self, index: usize) -> usize {
         self.filaments.remove(index);
+        let gone = index + 1;
         let fix = |n: &mut usize| {
-            if *n == index + 1 {
+            if *n == gone {
                 *n = 1;
-            } else if *n > index + 1 {
+            } else if *n > gone {
                 *n -= 1;
             }
         };
         self.objects.iter_mut().for_each(|o| fix(&mut o.filament));
+        let before = self.events.len();
+        self.events.retain(|e| e.kind != EventKind::Filament(gone));
         for e in &mut self.events {
             if let EventKind::Filament(n) = &mut e.kind {
                 fix(n);
             }
         }
+        before - self.events.len()
     }
 }
 
@@ -400,8 +407,21 @@ mod tests {
     #[test]
     fn removing_a_filament_keeps_the_others_assigned() {
         let mut p = project(vec![object(1, 1), object(1, 2), object(1, 3)]);
-        p.remove_filament(1);
+        p.events = vec![
+            HeightEvent { z: 2.0, kind: EventKind::Filament(2) },
+            HeightEvent { z: 4.0, kind: EventKind::Filament(3) },
+            HeightEvent { z: 6.0, kind: EventKind::Pause },
+        ];
+        assert_eq!(p.remove_filament(1), 1);
         assert_eq!(p.objects.iter().map(|o| o.filament).collect::<Vec<_>>(), [1, 1, 2]);
+        assert_eq!(p.events.iter().map(|e| e.kind).collect::<Vec<_>>(), [EventKind::Filament(2), EventKind::Pause]);
+    }
+
+    #[test]
+    fn change_to_filament_zero_is_refused() {
+        let mut p = project(vec![object(1, 1)]);
+        p.events.push(HeightEvent { z: 1.0, kind: EventKind::Filament(0) });
+        assert!(p.check().is_err());
     }
 
     #[test]

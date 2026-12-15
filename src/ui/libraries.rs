@@ -161,7 +161,7 @@ impl LibrariesPage {
         tv_sign_out.on_click(move |_| {
             c.state.borrow_mut().tv_client = None;
             c.state.borrow_mut().tv_page = None;
-            app().config.borrow_mut().thingiverse_token = None;
+            app().config.borrow_mut().set_thingiverse_token(None);
             let _ = app().config.borrow().save();
             relabel(&c.results_label, &c.results, tr("Suchergebnisse", "Search results"));
             c.fill_results();
@@ -340,7 +340,7 @@ impl LibrariesPage {
                 Some(Ok(user)) => {
                     let name = user.display_name().unwrap_or_else(|| "?".to_string());
                     c.state.borrow_mut().tv_client = Some(TVClient::new(token.clone()));
-                    app().config.borrow_mut().thingiverse_token = Some(token);
+                    app().config.borrow_mut().set_thingiverse_token(Some(token));
                     let _ = app().config.borrow().save();
                     c.refresh_ui();
                     announce(&trf!("Angemeldet als {}.", "Signed in as {}.", name));
@@ -377,7 +377,7 @@ impl LibrariesPage {
                         let token = signed_in.token;
                         let name = signed_in.user_name.unwrap_or_else(|| "?".to_string());
                         c.state.borrow_mut().tv_client = Some(TVClient::new(token.clone()));
-                        app().config.borrow_mut().thingiverse_token = Some(token);
+                        app().config.borrow_mut().set_thingiverse_token(Some(token));
                         let _ = app().config.borrow().save();
                         c.refresh_ui();
                         announce(&trf!("Angemeldet als {}.", "Signed in as {}.", name));
@@ -552,7 +552,7 @@ impl Page for LibrariesPage {
     fn show(&self) {
         // Restore the saved token on first show
         if self.state.borrow().tv_client.is_none() {
-            if let Some(token) = app().config.borrow().thingiverse_token.clone() {
+            if let Some(token) = app().config.borrow().thingiverse_token() {
                 self.state.borrow_mut().tv_client = Some(TVClient::new(token));
             }
         }
@@ -632,7 +632,7 @@ fn spawn_tv_download(
     dialog_win: Dialog,
     page: &LibrariesPage,
 ) {
-    let Some(token) = app().config.borrow().thingiverse_token.clone() else {
+    let Some(token) = app().config.borrow().thingiverse_token() else {
         announce(tr("Nicht angemeldet.", "Not signed in."));
         return;
     };

@@ -78,7 +78,9 @@ cargo test --release --lib
 ## Build details
 
 - `build.rs` embeds the Windows manifest (common controls v6, DPI) and links libstdc++/winpthread statically for Windows-GNU targets. After linking changes on Windows, check with `objdump -p` that the exe does not import `libstdc++-6.dll`.
-- Platform-specific code lives in `src/platform/`: `windows.rs` and `macos.rs` each implement `system_lang`, `fatal_error`, `announce_live_region`, `mark_tab`, `focus_is_lost`, `is_foreground`, `studio_candidates`, `studio_data_dir`, `app_data_dir`, `documents_dir`, `downloads_dir`, `spawn_error_detail`.
+- Platform-specific code lives in `src/platform/`: `windows.rs` and `macos.rs` each implement `system_lang`, `fatal_error`, `announce_live_region`, `mark_tab`, `focus_is_lost`, `is_foreground`, `studio_candidates`, `studio_data_dir`, `app_data_dir`, `documents_dir`, `downloads_dir`, `spawn_error_detail`, `shell_open`, `open_with`, `protect_secret`, `reveal_secret`, `forget_secret`.
+- On macOS the program file is `BambuStudio.app/Contents/MacOS/BambuStudio` and the profiles are in `Contents/Resources/profiles`; `studio::detect` also accepts the `.app` bundle itself.
 - STEP file support (`src/engine/step.rs`) is Windows-only; it uses OpenCASCADE DLLs shipped with Bambu Studio.
 - `%APPDATA%\BambuStudio\BambuStudio.conf` (Windows) or `~/Library/Application Support/BambuStudio/BambuStudio.conf` (macOS) contains the printer's access code. `config::from_studio` reads only its `presets` part; keep it that way and never print the file.
+- The Thingiverse token is never written in plain text: `Config::save` stores it with `platform::protect_secret` (DPAPI on Windows, the keychain on macOS) in `thingiverse_token_protected`. Read and set it only through `Config::thingiverse_token` and `set_thingiverse_token`.
 - License is AGPL-3.0-only because setting names and descriptions come from Bambu Studio.
