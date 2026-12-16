@@ -113,8 +113,11 @@ impl Thing {
         self.creator.as_ref().and_then(User::display_name).unwrap_or_else(|| "?".to_string())
     }
 
+    /// The page on Thingiverse. The address from the API is only taken if it leads there,
+    /// because it is handed to the system, which would also start programs or open files.
     pub fn web_url(&self) -> Option<String> {
-        self.public_url.clone().or_else(|| self.id.map(|id| format!("https://www.thingiverse.com/thing:{id}")))
+        let safe = |u: &&String| u.starts_with("https://www.thingiverse.com/") && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"');
+        self.public_url.as_ref().filter(safe).cloned().or_else(|| self.id.map(|id| format!("https://www.thingiverse.com/thing:{id}")))
     }
 }
 
@@ -231,4 +234,18 @@ pub fn html_to_text(html: &str) -> String {
        .replace("&quot;", "\"")
        .replace("&#39;", "'")
        .replace("&apos;", "'")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_thingiverse_pages_are_opened() {
+        let thing = |u: &str| Thing { id: Some(7), public_url: Some(u.into()), ..Default::default() };
+        assert_eq!(thing("https://www.thingiverse.com/thing:7").web_url().unwrap(), "https://www.thingiverse.com/thing:7");
+        assert_eq!(thing("C:\\Windows\\System32\\calc.exe").web_url().unwrap(), "https://www.thingiverse.com/thing:7");
+        assert_eq!(thing("file:///etc/passwd").web_url().unwrap(), "https://www.thingiverse.com/thing:7");
+        assert_eq!(thing("https://www.thingiverse.com.evil.example/").web_url().unwrap(), "https://www.thingiverse.com/thing:7");
+    }
 }

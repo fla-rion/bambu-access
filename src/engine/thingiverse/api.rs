@@ -380,7 +380,11 @@ pub fn safe_file_name(name: &str) -> String {
     let bad: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\0'];
     let s: String = name.trim().chars().map(|c| if bad.contains(&c) || c.is_control() { '_' } else { c }).collect();
     let s = s.trim_matches(['.', ' ', '_']).to_string();
-    if s.is_empty() { "download".to_string() } else { s }
+    // Windows opens a device instead of a file for these names, whatever the extension
+    let stem = s.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if s.is_empty() { "download".to_string() } else if device { format!("_{s}") } else { s }
 }
 
 pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
@@ -395,4 +399,27 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
         .find(|c| !c.exists())
         .unwrap_or_else(|| dir.join(format!("{stem} (10000){ext}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_stay_in_the_folder() {
+        assert_eq!(safe_file_name("../../evil.stl"), "evil.stl");
+        assert_eq!(safe_file_name("C:\\Windows\\x.stl"), "C__Windows_x.stl");
+        assert_eq!(safe_file_name(".."), "download");
+        assert_eq!(safe_file_name("con.stl"), "_con.stl");
+        assert_eq!(safe_file_name("LPT1"), "_LPT1");
+        assert_eq!(safe_file_name("console.stl"), "console.stl");
+        assert_eq!(safe_file_name("COM10.stl"), "COM10.stl");
+    }
+
+    #[test]
+    fn token_goes_to_the_api_only() {
+        assert!(is_api_url("https://api.thingiverse.com/files/1"));
+        assert!(!is_api_url("https://api.thingiverse.com.evil.example/files/1"));
+        assert!(!is_api_url("https://api.thingiverse.com@evil.example/"));
+    }
 }

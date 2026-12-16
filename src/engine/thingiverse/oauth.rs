@@ -7,13 +7,11 @@
 //! Without it, only manual token paste is available.
 
 use std::fmt::Write as _;
-use std::hash::{BuildHasher, Hasher};
-use std::collections::hash_map::RandomState;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use super::api::{ApiError, Client};
 use crate::engine::i18n::tr;
@@ -85,7 +83,7 @@ pub fn sign_in(cancel: &AtomicBool, timeout: Duration) -> Result<SignedIn, SignI
     let listener = bind_with_retry()?;
     listener.set_nonblocking(true).map_err(SignInError::PortInUse)?;
 
-    let state = random_state();
+    let state = random_state().ok_or_else(|| SignInError::Browser("no random numbers".into()))?;
     let url = format!(
         "{AUTHORIZE_URL}?client_id={}&redirect_uri={}&response_type=token&state={state}",
         encode(client_id),
@@ -170,8 +168,13 @@ fn handle(mut stream: TcpStream, state: &str) -> io::Result<Option<Result<String
         ("GET", "/callback") => {
             let q = parse_form(&req.query);
             if let Some(err) = get(&q, "error") {
+                // any web page can send the browser here; only Thingiverse knows the state
+                if get(&q, "state").is_some_and(|s| s != state) {
+                    respond(&mut stream, 404, &page("Not found", "Nothing here."))?;
+                    return Ok(None);
+                }
                 let why = get(&q, "error_description").unwrap_or(err).to_string();
-                respond(&mut stream, 200, &page("Sign-in failed", &format!("{why}. Return to Bambu Access.")))?;
+                respond(&mut stream, 200, &page("Sign-in failed", &format!("{}. Return to Bambu Access.", escape_html(&why))))?;
                 return Ok(Some(Err(SignInError::Denied(why))));
             }
             respond(&mut stream, 200, CALLBACK_PAGE)?;
@@ -179,11 +182,16 @@ fn handle(mut stream: TcpStream, state: &str) -> io::Result<Option<Result<String
         }
         ("POST", "/token") => {
             let f = parse_form(&req.body);
-            let outcome = match (get(&f, "access_token"), get(&f, "state"), get(&f, "error")) {
-                (_, _, Some(err)) => Err(SignInError::Denied(err.to_string())),
-                (Some(_), Some(s), _) if s != state => Err(SignInError::Denied("state mismatch".into())),
-                (Some(t), _, _) => Ok(t.to_string()),
-                (None, _, _) => Err(SignInError::Denied("no token in reply".into())),
+            // Without the state this may come from any web page that wants to slip in its
+            // own token or to break off the sign-in: ignore it and keep waiting.
+            if get(&f, "state") != Some(state) {
+                respond_plain(&mut stream, "error")?;
+                return Ok(None);
+            }
+            let outcome = match (get(&f, "access_token"), get(&f, "error")) {
+                (_, Some(err)) => Err(SignInError::Denied(err.to_string())),
+                (Some(t), _) => Ok(t.to_string()),
+                (None, _) => Err(SignInError::Denied("no token in reply".into())),
             };
             let text = if outcome.is_ok() { "ok" } else { "error" };
             respond_plain(&mut stream, text)?;
@@ -263,14 +271,28 @@ fn check_audience(token: &str, client_id: &str) -> Result<(), SignInError> {
     if audience == client_id { Ok(()) } else { Err(SignInError::WrongApp) }
 }
 
-fn random_state() -> String {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+/// 128 bits from the random generator of the system; the state must not be guessable.
+fn random_state() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
     let mut out = String::with_capacity(32);
-    for i in 0..2u8 {
-        let mut h = RandomState::new().build_hasher();
-        h.write_u128(nanos);
-        h.write_u8(i);
-        let _ = write!(out, "{:016x}", h.finish());
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    Some(out)
+}
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
     }
     out
 }
@@ -319,4 +341,42 @@ fn parse_form(s: &str) -> Vec<(String, String)> {
 
 fn get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
     pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// Sends one request to `handle` and returns what it decided.
+    fn ask(request: &str, state: &str) -> Option<Result<String, String>> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.write_all(request.as_bytes()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        handle(server, state).unwrap().map(|r| r.map_err(|e| format!("{e:?}")))
+    }
+
+    fn post(body: &str) -> String {
+        format!("POST /token HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+    }
+
+    #[test]
+    fn token_needs_the_state() {
+        assert_eq!(ask(&post("access_token=abc&state=s1"), "s1"), Some(Ok("abc".into())));
+        assert_eq!(ask(&post("access_token=evil"), "s1"), None, "no state");
+        assert_eq!(ask(&post("access_token=evil&state=s2"), "s1"), None, "wrong state");
+        assert_eq!(ask(&post("error=x"), "s1"), None, "foreign page breaks off");
+        assert!(matches!(ask(&post("error=x&state=s1"), "s1"), Some(Err(_))));
+        assert_eq!(ask("GET /callback?error=x&state=s2 HTTP/1.1\r\n\r\n", "s1"), None);
+        assert!(matches!(ask("GET /callback?error=x HTTP/1.1\r\n\r\n", "s1"), Some(Err(_))));
+    }
+
+    #[test]
+    fn states_differ_and_text_is_escaped() {
+        let a = random_state().unwrap();
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, random_state().unwrap());
+        assert_eq!(escape_html("<script>\"'&"), "&lt;script&gt;&quot;&#39;&amp;");
+    }
 }

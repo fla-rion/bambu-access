@@ -113,8 +113,10 @@ jobs:
             -output target/bambu-access-universal
 
       - name: Inject version into Info.plist
+        # the tag name goes in through the environment, never into the script text
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${{ inputs.version }}"
           VERSION="${VERSION#v}"
           if [ -z "$VERSION" ]; then
             VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"

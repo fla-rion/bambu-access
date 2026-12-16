@@ -73,7 +73,8 @@ impl Model {
 
     pub fn web_url(&self) -> Option<String> {
         match (self.id, &self.slug) {
-            (Some(id), Some(slug)) if !slug.is_empty() => {
+            // the slug comes from the API and goes into an address handed to the system
+            (Some(id), Some(slug)) if !slug.is_empty() && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => {
                 Some(format!("https://www.printables.com/model/{id}-{slug}"))
             }
             (Some(id), _) => Some(format!("https://www.printables.com/model/{id}")),
