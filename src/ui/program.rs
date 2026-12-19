@@ -214,7 +214,7 @@ pub fn shortcuts() {
          2. Strg+3: Drucker, Druckplatte und Filament prüfen.\n\
          3. Strg+4: Druckprofil wählen und bei Bedarf Einstellungen ändern. Strg+F findet jede Einstellung.\n\
          4. F5: Slicen. Danach öffnet sich das Ergebnis mit Druckzeit und Filamentverbrauch.\n\
-         5. Im Ergebnis „Mit Bambu Connect drucken“ wählen.\n\
+         5. Strg+P: auf dem Drucker drucken (über Bambu Cloud, mit der Anmeldung von Bambu Studio). Sonst im Ergebnis „Mit Bambu Connect drucken“ wählen.\n\
          \n\
          Überall:\n\
          Tab und Umschalt+Tab: zum nächsten oder vorigen Feld\n\
@@ -236,6 +236,10 @@ pub fn shortcuts() {
          F5: starten\n\
          Umschalt+F5: abbrechen\n\
          \n\
+         Drucker:\n\
+         Strg+P: auf dem Drucker drucken\n\
+         Strg+Umschalt+P: Zustand des Druckers, pausieren, fortsetzen, abbrechen, Geschwindigkeit, kalibrieren\n\
+         \n\
          In der Modellliste:\n\
          Entf: Modell entfernen\n\
          Eingabe: Größe und Lage\n\
@@ -250,7 +254,7 @@ pub fn shortcuts() {
          2. Ctrl+3: check printer, build plate and filament.\n\
          3. Ctrl+4: choose a print profile and change settings if needed. Ctrl+F finds any setting.\n\
          4. F5: slice. The result opens with print time and filament use.\n\
-         5. Choose “Print with Bambu Connect” in the result.\n\
+         5. Ctrl+P: print on the printer (through Bambu Cloud, with the sign-in of Bambu Studio). Otherwise choose “Print with Bambu Connect” in the result.\n\
          \n\
          Everywhere:\n\
          Tab and Shift+Tab: next or previous field\n\
@@ -271,6 +275,10 @@ pub fn shortcuts() {
          Slicing:\n\
          F5: start\n\
          Shift+F5: cancel\n\
+         \n\
+         Printer:\n\
+         Ctrl+P: print on the printer\n\
+         Ctrl+Shift+P: state of the printer, pause, resume, stop, speed, calibrate\n\
          \n\
          In the model list:\n\
          Delete: remove model\n\

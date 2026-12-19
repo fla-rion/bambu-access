@@ -20,6 +20,7 @@ Beim ersten Start übernimmt das Programm Drucker, Druckprofil und Filamente aus
 3. `Strg+4`: Druckprofil wählen und bei Bedarf Einstellungen ändern.
 4. `F5`: Slicen. Danach öffnet sich das Ergebnis mit Druckzeit, Filamentverbrauch und Warnungen.
 5. `Strg+P`: Drucker wählen und drucken. Das geht über Bambu Cloud mit der Anmeldung von Bambu Studio (nur Windows). Ohne Anmeldung hilft „Mit Bambu Connect drucken“ im Ergebnis.
+   `Strg+Umschalt+P` zeigt den Zustand des Druckers (Fortschritt, Schicht, Restzeit, Temperaturen, Fehler) und sagt Änderungen an. Dort kannst du pausieren, fortsetzen, abbrechen, die Geschwindigkeit ändern und kalibrieren.
 
 `F1` zeigt alle Tastenkürzel.
 
@@ -94,6 +95,7 @@ On the first start the program takes over printer, print profile and filaments f
 3. `Ctrl+4`: choose a print profile and change settings if needed.
 4. `F5`: slice. The result opens with print time, filament use and warnings.
 5. `Ctrl+P`: choose the printer and print. This goes through Bambu Cloud with the sign-in of Bambu Studio (Windows only). Without a sign-in, use “Print with Bambu Connect” in the result.
+   `Ctrl+Shift+P` shows the state of the printer (progress, layer, time left, temperatures, errors) and announces changes. There you can pause, resume, stop, change the speed and calibrate.
 
 `F1` shows all keyboard shortcuts.
 

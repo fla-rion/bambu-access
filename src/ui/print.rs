@@ -24,7 +24,7 @@ struct Options {
 
 thread_local! {
     static OPTIONS: Cell<Options> = const { Cell::new(Options { use_ams: true, bed_leveling: true, flow_cali: false }) };
-    static LAST_PRINTER: RefCell<String> = const { RefCell::new(String::new()) };
+    pub(super) static LAST_PRINTER: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 #[derive(Default)]
@@ -227,7 +227,7 @@ impl View {
         let open = self.state.borrow().open;
         match reply {
             Some(Reply::Printers { list }) if open => self.fill_printers(list),
-            Some(Reply::Status { dev_id, state, trays }) if open => {
+            Some(Reply::Status { dev_id, state, trays, .. }) if open => {
                 if self.selected().is_some_and(|p| p.dev_id == dev_id) {
                     self.state.borrow_mut().status = Some((dev_id, state, trays));
                     self.show_mapping();
@@ -237,8 +237,8 @@ impl View {
                 self.state.borrow_mut().sending = false;
                 let name = self.selected().map(|p| p.name).unwrap_or_default();
                 let text = trf!(
-                    "Der Druck auf {} ist gestartet. Den Fortschritt siehst du in Bambu Handy oder am Drucker.",
-                    "The print on {} has started. Follow it in Bambu Handy or on the printer.",
+                    "Der Druck auf {} ist gestartet. Strg+Umschalt+P zeigt seinen Zustand.",
+                    "The print on {} has started. Ctrl+Shift+P shows its state.",
                     name
                 );
                 if open {

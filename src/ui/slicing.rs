@@ -517,6 +517,8 @@ impl ResultPage {
             direct.on_click(|_| super::print::print_on_printer());
             let connect = row.button(tr("Mit Bambu Connect drucken", "Print with Bambu Connect"));
             connect.on_click(|_| print_with_connect());
+            let status = row.button(tr("Druckerstatus und Steuerung…", "Printer status and control…"));
+            status.on_click(|_| super::monitor::printer_control());
         }
         let studio = row.button(tr("In Bambu Studio öffnen", "Open in Bambu Studio"));
         buttons.heading(tr("Datei", "File"));

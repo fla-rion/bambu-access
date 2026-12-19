@@ -47,6 +47,7 @@ pub enum Command {
     Status { dev_id: String },
     Print(Job),
     Cancel,
+    Control { dev_id: String, action: Action },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -69,7 +70,9 @@ pub enum Reply {
     /// The plugin runs and Bambu Studio is signed in.
     Ready { user: String },
     Printers { list: Vec<Printer> },
-    Status { dev_id: String, state: String, trays: Vec<Tray> },
+    Status { dev_id: String, state: String, trays: Vec<Tray>, status: Box<PrinterStatus> },
+    /// A command for the printer was carried out; says what happened.
+    Done { text: String },
     /// A step of sending a print job; `percent` of the upload, or -1.
     Stage { stage: i32, percent: i32 },
     Printed,
@@ -481,6 +484,280 @@ pub fn error_text(code: i32) -> String {
     .to_string()
 }
 
+/// What the printer is doing, from its report.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct PrinterStatus {
+    /// `gcode_state`: IDLE, PREPARE, RUNNING, PAUSE, FINISH, FAILED
+    pub state: String,
+    /// `stg_cur`: the step of the printer, see `stage_name`
+    pub stage: Option<i64>,
+    pub task: String,
+    pub percent: Option<i64>,
+    pub remaining_min: Option<i64>,
+    pub layer: Option<i64>,
+    pub layers: Option<i64>,
+    pub nozzle: Option<f64>,
+    pub nozzle_target: Option<f64>,
+    pub bed: Option<f64>,
+    pub bed_target: Option<f64>,
+    /// 1 silent, 2 standard, 3 sport, 4 ludicrous
+    pub speed: Option<u8>,
+    /// `print_error`, 0 for none
+    pub error: i64,
+    /// Health messages of the printer as codes like 0300_0100_0001_0001.
+    pub hms: Vec<String>,
+}
+
+pub fn printer_status(r: &Map<String, Value>) -> PrinterStatus {
+    let int = |k: &str| r.get(k).and_then(|v| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok()));
+    let float = |k: &str| r.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()));
+    let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let hms = r.get("hms").and_then(Value::as_array).into_iter().flatten().filter_map(|h| {
+        let (attr, code) = (h.get("attr")?.as_u64()?, h.get("code")?.as_u64()?);
+        Some(format!("{:04X}_{:04X}_{:04X}_{:04X}", attr >> 16, attr & 0xFFFF, code >> 16, code & 0xFFFF))
+    });
+    PrinterStatus {
+        state: text("gcode_state").to_ascii_uppercase(),
+        stage: int("stg_cur"),
+        task: text("subtask_name"),
+        percent: int("mc_percent"),
+        remaining_min: int("mc_remaining_time"),
+        layer: int("layer_num"),
+        layers: int("total_layer_num"),
+        nozzle: float("nozzle_temper"),
+        nozzle_target: float("nozzle_target_temper"),
+        bed: float("bed_temper"),
+        bed_target: float("bed_target_temper"),
+        speed: int("spd_lvl").and_then(|n| u8::try_from(n).ok()).filter(|n| (1..=4).contains(n)),
+        error: int("print_error").unwrap_or(0),
+        hms: hms.collect(),
+    }
+}
+
+impl PrinterStatus {
+    pub fn printing(&self) -> bool {
+        matches!(self.state.as_str(), "RUNNING" | "PREPARE" | "SLICING")
+    }
+
+    pub fn paused(&self) -> bool {
+        self.state == "PAUSE"
+    }
+
+    /// Free for a new job or a calibration.
+    pub fn idle(&self) -> bool {
+        !self.printing() && !self.paused()
+    }
+
+    /// The state and the current step in a few words, to announce when it changes.
+    pub fn headline(&self) -> String {
+        let mut s = state_text(&self.state);
+        if !self.idle()
+            && let Some(step) = self.stage.and_then(stage_name)
+        {
+            s.push_str(&format!(", {step}"));
+        }
+        s
+    }
+
+    /// Everything worth knowing, one fact per line.
+    pub fn describe(&self) -> String {
+        let mut lines = vec![trf!("Zustand: {}", "State: {}", self.headline())];
+        if !self.task.is_empty() && !self.idle() {
+            lines.push(trf!("Druckauftrag: {}", "Print job: {}", self.task));
+        }
+        if !self.idle() {
+            let mut p = Vec::new();
+            if let Some(n) = self.percent {
+                p.push(trf!("{} Prozent", "{} percent", n));
+            }
+            if let (Some(l), Some(t)) = (self.layer, self.layers)
+                && t > 0
+            {
+                p.push(trf!("Schicht {} von {}", "layer {} of {}", l, t));
+            }
+            if let Some(m) = self.remaining_min.filter(|m| *m > 0) {
+                p.push(trf!("noch {}", "{} left", super::i18n::duration(m as f64 * 60.0)));
+            }
+            if !p.is_empty() {
+                lines.push(trf!("Fortschritt: {}", "Progress: {}", p.join(", ")));
+            }
+        }
+        let temp = |now: Option<f64>, target: Option<f64>| match (now, target) {
+            (Some(n), Some(t)) if t > 0.0 => Some(trf!("{} von {} °C", "{} of {} °C", n.round(), t.round())),
+            (Some(n), _) => Some(format!("{} °C", n.round())),
+            _ => None,
+        };
+        let mut t = Vec::new();
+        if let Some(s) = temp(self.nozzle, self.nozzle_target) {
+            t.push(trf!("Düse {}", "nozzle {}", s));
+        }
+        if let Some(s) = temp(self.bed, self.bed_target) {
+            t.push(trf!("Druckbett {}", "bed {}", s));
+        }
+        if !t.is_empty() {
+            lines.push(trf!("Temperatur: {}", "Temperature: {}", t.join(", ")));
+        }
+        if let Some(s) = self.speed.filter(|_| !self.idle()) {
+            lines.push(trf!("Geschwindigkeit: {}", "Speed: {}", speed_name(s)));
+        }
+        if self.error != 0 {
+            let code = format!("{:08X}", self.error);
+            lines.push(trf!(
+                "Fehler {}_{}. Die Erklärung steht im Bambu-Lab-Wiki unter diesem Code.",
+                "Error {}_{}. The Bambu Lab wiki explains this code.",
+                &code[..4],
+                &code[4..]
+            ));
+        }
+        for h in &self.hms {
+            lines.push(trf!("Meldung des Druckers: HMS {}", "Message from the printer: HMS {}", h));
+        }
+        lines.join("\n")
+    }
+}
+
+/// The step a printer reports in `stg_cur` (`get_stage_string` in Bambu Studio).
+pub fn stage_name(stage: i64) -> Option<String> {
+    let (de, en) = match stage {
+        1 => ("Druckbett wird vermessen", "Auto bed leveling"),
+        2 => ("Druckbett heizt vor", "Heatbed preheating"),
+        3 => ("Vibrationsausgleich", "Vibration compensation"),
+        4 => ("Filament wird gewechselt", "Changing filament"),
+        5 => ("Pause (M400)", "M400 pause"),
+        6 => ("Pause, Filament ist ausgegangen", "Paused, filament ran out"),
+        7 => ("Düse heizt", "Heating nozzle"),
+        8 => ("Dynamischer Fluss wird kalibriert", "Calibrating dynamic flow"),
+        9 => ("Druckbett wird abgetastet", "Scanning bed surface"),
+        10 => ("Erste Schicht wird geprüft", "Inspecting first layer"),
+        11 => ("Druckplatte wird erkannt", "Identifying build plate type"),
+        12 | 18 => ("Micro Lidar wird kalibriert", "Calibrating Micro Lidar"),
+        13 => ("Druckkopf fährt in die Ausgangsposition", "Homing toolhead"),
+        14 => ("Düsenspitze wird gereinigt", "Cleaning nozzle tip"),
+        15 => ("Extrudertemperatur wird geprüft", "Checking extruder temperature"),
+        16 => ("Von dir pausiert", "Paused by the user"),
+        17 => ("Pause, vordere Abdeckung abgefallen", "Paused, front cover fell off"),
+        19 => ("Flussrate wird kalibriert", "Calibrating flow ratio"),
+        20 => ("Pause, Störung der Düsentemperatur", "Paused, nozzle temperature malfunction"),
+        21 => ("Pause, Störung der Druckbetttemperatur", "Paused, heatbed temperature malfunction"),
+        22 => ("Filament wird entladen", "Unloading filament"),
+        23 => ("Pause, Schrittverlust", "Paused, step loss"),
+        24 => ("Filament wird geladen", "Loading filament"),
+        25 => ("Motorgeräusche werden ausgeglichen", "Motor noise cancellation"),
+        26 => ("Pause, AMS nicht verbunden", "Paused, AMS offline"),
+        27 => ("Pause, Hotend-Lüfter zu langsam", "Paused, heatbreak fan too slow"),
+        28 => ("Pause, Problem mit der Kammertemperatur", "Paused, chamber temperature problem"),
+        29 => ("Kammer kühlt ab", "Cooling chamber"),
+        30 => ("Pause, vom G-Code eingefügt", "Paused by G-code"),
+        32 => ("Pause, Düse verklumpt", "Paused, nozzle clumping"),
+        33 => ("Pause, Fehler am Schneider", "Paused, cutter error"),
+        34 => ("Pause, Fehler in der ersten Schicht", "Paused, first layer error"),
+        35 => ("Pause, Düse verstopft", "Paused, nozzle clog"),
+        36 | 38 => ("Bewegungsgenauigkeit wird gemessen", "Measuring motion precision"),
+        37 => ("Bewegungsgenauigkeit wird verbessert", "Enhancing motion precision"),
+        39 => ("Düsenversatz wird kalibriert", "Nozzle offset calibration"),
+        40 | 47 | 48 => ("Druckbett wird vermessen", "Auto bed leveling"),
+        49 => ("Kammer heizt", "Heating chamber"),
+        50 | 54 => ("Druckbetttemperatur wird angepasst", "Adjusting heatbed temperature"),
+        51 => ("Kalibrierlinien werden gedruckt", "Printing calibration lines"),
+        _ => return None,
+    };
+    Some(tr(de, en).to_string())
+}
+
+pub fn speed_name(level: u8) -> String {
+    match level {
+        1 => tr("Leise", "Silent"),
+        3 => tr("Sport", "Sport"),
+        4 => tr("Wahnsinnig schnell", "Ludicrous"),
+        _ => tr("Standard", "Standard"),
+    }
+    .to_string()
+}
+
+/// Commands for a printer, as Bambu Studio sends them (`DeviceManager.cpp`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Action {
+    Pause,
+    Resume,
+    Stop,
+    Speed { level: u8 },
+    Calibrate { bed_leveling: bool, vibration: bool, motor_noise: bool, lidar: bool },
+}
+
+/// Which calibrations a printer offers besides bed leveling and vibration compensation:
+/// (Micro Lidar, motor noise cancellation).
+pub fn extra_calibrations(product: &str) -> (bool, bool) {
+    let p = product.trim().to_ascii_uppercase();
+    (p.starts_with("X1"), p.starts_with("A1"))
+}
+
+impl Action {
+    pub fn message(self, seq: u64) -> String {
+        let seq = seq.to_string();
+        let msg = match self {
+            Action::Pause => json!({"print": {"command": "pause", "param": "", "sequence_id": seq}}),
+            Action::Resume => json!({"print": {"command": "resume", "param": "", "sequence_id": seq}}),
+            Action::Stop => json!({"print": {"command": "stop", "param": "", "sequence_id": seq}}),
+            Action::Speed { level } => json!({"print": {"command": "print_speed", "param": level.clamp(1, 4).to_string(), "sequence_id": seq}}),
+            Action::Calibrate { bed_leveling, vibration, motor_noise, lidar } => {
+                let option = (u32::from(motor_noise) << 3) | (u32::from(vibration) << 2) | (u32::from(bed_leveling) << 1) | u32::from(lidar);
+                json!({"print": {"command": "calibration", "option": option, "sequence_id": seq}})
+            }
+        };
+        msg.to_string()
+    }
+
+    /// Quality of service of the message, as Bambu Studio uses it.
+    pub fn qos(self) -> i32 {
+        match self {
+            Action::Pause | Action::Resume | Action::Stop => 1,
+            _ => 0,
+        }
+    }
+
+    /// Whether the printer is in a state where the command makes sense.
+    pub fn allowed(self, s: &PrinterStatus) -> Result<(), String> {
+        let now = || state_text(&s.state);
+        match self {
+            Action::Pause if !s.printing() => Err(trf!("Es läuft kein Druck, der sich pausieren lässt. Der Drucker ist {}.", "There is no print to pause. The printer is {}.", now())),
+            Action::Resume if !s.paused() => Err(trf!("Es ist kein Druck pausiert. Der Drucker ist {}.", "No print is paused. The printer is {}.", now())),
+            Action::Stop | Action::Speed { .. } if s.idle() => Err(trf!("Es läuft gerade kein Druck. Der Drucker ist {}.", "No print is running. The printer is {}.", now())),
+            Action::Calibrate { bed_leveling, vibration, motor_noise, lidar } => {
+                if !s.idle() {
+                    return Err(trf!("Kalibrieren geht nur, wenn kein Druck läuft. Der Drucker ist {}.", "Calibrating works only while no print is running. The printer is {}.", now()));
+                }
+                if !(bed_leveling || vibration || motor_noise || lidar) {
+                    return Err(tr("Wähle mindestens eine Kalibrierung.", "Choose at least one calibration.").into());
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn done_text(self) -> String {
+        match self {
+            Action::Pause => tr("Der Druck ist pausiert.", "The print is paused.").into(),
+            Action::Resume => tr("Der Druck geht weiter.", "The print continues.").into(),
+            Action::Stop => tr("Der Druck ist abgebrochen.", "The print is stopped.").into(),
+            Action::Speed { level } => trf!("Geschwindigkeit ist jetzt {}.", "Speed is now {}.", speed_name(level)),
+            Action::Calibrate { .. } => tr("Die Kalibrierung hat begonnen. Der Zustand zeigt, wie weit sie ist.", "The calibration has started. The state shows how far it is.").into(),
+        }
+    }
+
+    pub fn sent_text(self) -> String {
+        match self {
+            Action::Pause => tr("Pause wurde gesendet.", "Pause was sent."),
+            Action::Resume => tr("Fortsetzen wurde gesendet.", "Resume was sent."),
+            Action::Stop => tr("Abbrechen wurde gesendet.", "Stop was sent."),
+            Action::Speed { .. } => tr("Die Geschwindigkeit wurde gesendet.", "The speed was sent."),
+            Action::Calibrate { .. } => tr("Die Kalibrierung wurde gesendet.", "The calibration was sent."),
+        }
+        .to_string()
+    }
+}
+
 /// The region Bambu Studio is set to, as the cloud expects it (`AppConfig::get_country_code`).
 pub fn country_code(region: &str) -> &'static str {
     match region {
@@ -748,7 +1025,12 @@ mod tests {
         let line = serde_json::to_string(&job).unwrap();
         assert!(!line.contains('\n'));
         assert_eq!(serde_json::from_str::<Command>(&line).unwrap(), job);
-        let reply = Reply::Status { dev_id: "01P".into(), state: "IDLE".into(), trays: vec![Tray { slot: Slot::Ams(2), kind: "PLA".into(), color: "FFFFFFFF".into() }] };
+        let reply = Reply::Status {
+            dev_id: "01P".into(),
+            state: "IDLE".into(),
+            trays: vec![Tray { slot: Slot::Ams(2), kind: "PLA".into(), color: "FFFFFFFF".into() }],
+            status: Box::new(PrinterStatus { state: "IDLE".into(), speed: Some(2), ..Default::default() }),
+        };
         assert_eq!(serde_json::from_str::<Reply>(&serde_json::to_string(&reply).unwrap()).unwrap(), reply);
     }
 
@@ -816,5 +1098,44 @@ mod tests {
         assert_eq!(gcode, ";G-code");
         drop(zip);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn printer_reports_are_read_and_described() {
+        let r = json!({"gcode_state": "RUNNING", "stg_cur": 2, "subtask_name": "rack", "mc_percent": 42, "mc_remaining_time": 65,
+            "layer_num": 120, "total_layer_num": 300, "nozzle_temper": 219.6, "nozzle_target_temper": 220, "bed_temper": "65.0",
+            "bed_target_temper": 65, "spd_lvl": 2, "print_error": 0x0500_4038, "hms": [{"attr": 0x0300_0100, "code": 0x0001_0001}]});
+        let s = printer_status(r.as_object().unwrap());
+        assert!(s.printing() && !s.idle());
+        assert_eq!((s.percent, s.layer, s.layers, s.speed, s.bed), (Some(42), Some(120), Some(300), Some(2), Some(65.0)));
+        assert_eq!(s.hms, ["0300_0100_0001_0001"]);
+        let text = s.describe();
+        assert!(text.contains("42"), "{text}");
+        assert!(text.contains("0500_4038"), "{text}");
+        assert!(s.headline().contains(&stage_name(2).unwrap()));
+        let idle = printer_status(json!({"gcode_state": "FINISH", "stg_cur": 255}).as_object().unwrap());
+        assert!(idle.idle());
+        assert_eq!(idle.headline(), state_text("FINISH"));
+    }
+
+    #[test]
+    fn commands_are_written_like_bambu_studio_and_only_when_they_fit() {
+        let msg = |a: Action| serde_json::from_str::<Value>(&a.message(7)).unwrap();
+        assert_eq!(msg(Action::Pause), json!({"print": {"command": "pause", "param": "", "sequence_id": "7"}}));
+        assert_eq!(msg(Action::Speed { level: 3 })["print"]["param"], "3");
+        let cali = Action::Calibrate { bed_leveling: true, vibration: true, motor_noise: true, lidar: false };
+        assert_eq!(msg(cali)["print"]["option"], 14);
+        assert_eq!(Action::Stop.qos(), 1);
+        let running = PrinterStatus { state: "RUNNING".into(), ..Default::default() };
+        let paused = PrinterStatus { state: "PAUSE".into(), ..Default::default() };
+        let idle = PrinterStatus { state: "IDLE".into(), ..Default::default() };
+        assert!(Action::Pause.allowed(&running).is_ok() && Action::Pause.allowed(&paused).is_err());
+        assert!(Action::Resume.allowed(&paused).is_ok() && Action::Resume.allowed(&running).is_err());
+        assert!(Action::Stop.allowed(&idle).is_err() && Action::Stop.allowed(&paused).is_ok());
+        assert!(cali.allowed(&idle).is_ok() && cali.allowed(&running).is_err());
+        let none = Action::Calibrate { bed_leveling: false, vibration: false, motor_noise: false, lidar: false };
+        assert!(none.allowed(&idle).is_err());
+        assert_eq!(extra_calibrations("A1 mini"), (false, true));
+        assert_eq!(extra_calibrations("X1C"), (true, false));
     }
 }

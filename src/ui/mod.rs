@@ -7,6 +7,8 @@ mod profiles;
 mod program;
 mod settings;
 #[cfg(windows)]
+mod monitor;
+#[cfg(windows)]
 mod print;
 mod slicing;
 mod libraries;
@@ -505,6 +507,8 @@ impl App {
             FIND => settings::find_dialog(),
             #[cfg(windows)]
             PRINT => print::print_on_printer(),
+            #[cfg(windows)]
+            MONITOR => monitor::printer_control(),
             _ => {
                 if let Some(t) = id.checked_sub(TAB).and_then(|n| Tab::ALL.get(usize::try_from(n).ok()?)) {
                     self.go_to(*t);
@@ -530,6 +534,8 @@ const UPDATE: i32 = 6013;
 const FIND: i32 = 6014;
 #[cfg(windows)]
 const PRINT: i32 = 6015;
+#[cfg(windows)]
+const MONITOR: i32 = 6016;
 const TAB: i32 = 6100;
 
 fn menu_bar() -> MenuBar {
@@ -584,7 +590,11 @@ fn menu_bar() -> MenuBar {
         .append_item(SLICE, slice_accel, "")
         .append_item(CANCEL, tr("Slicen &abbrechen\tShift+F5", "&Cancel slicing\tShift+F5"), "");
     #[cfg(windows)]
-    let slice = slice.append_separator().append_item(PRINT, tr("Auf dem &Drucker drucken…\tCtrl+P", "&Print on printer…\tCtrl+P"), "");
+    let slice = slice.append_separator().append_item(PRINT, tr("Auf dem &Drucker drucken…\tCtrl+P", "&Print on printer…\tCtrl+P"), "").append_item(
+        MONITOR,
+        tr("Drucker&status und Steuerung…\tCtrl+Shift+P", "Printer s&tatus and control…\tCtrl+Shift+P"),
+        "",
+    );
     let slice = slice.build();
     let help = Menu::builder()
         .append_item(KEYS, keys_accel, "")

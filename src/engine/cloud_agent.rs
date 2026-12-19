@@ -5,7 +5,7 @@
 //! The plugin is called through `shim/shim.cpp`, the order of the calls follows
 //! `GUI_App::on_init_network` of Bambu Studio and bambuprint (UI-Hater/bambuprint).
 
-use super::cloud::{self, Command, FLAG, Job, PLUGIN_LINE, Printer, Reply, Setup, Tray};
+use super::cloud::{self, Action, Command, FLAG, Job, PLUGIN_LINE, Printer, Reply, Setup, Tray};
 use super::i18n::{set_lang, tr};
 use crate::trf;
 use serde_json::{Map, Value};
@@ -123,8 +123,19 @@ fn fail(title: &str, text: impl Into<String>) -> Fail {
     (title.to_string(), text.into())
 }
 
+/// What is known about a printer from its reports.
+#[derive(Clone)]
+struct Known {
+    report: Map<String, Value>,
+    seen: Instant,
+    /// Subscribed and answered with a full report.
+    live: bool,
+}
+
 struct Agent {
     h: *mut ffi::BpAgent,
+    known: std::sync::Mutex<std::collections::HashMap<String, Known>>,
+    seq: std::sync::atomic::AtomicU64,
 }
 
 // The shim guards its queue; Bambu Studio itself calls the plugin from several threads.
@@ -168,7 +179,7 @@ impl Agent {
         if h.is_null() {
             return Err(fail(title, tr("Das Netzwerk-Plugin startet nicht.", "The network plugin does not start.")));
         }
-        let agent = Agent { h };
+        let agent = Agent { h, known: Default::default(), seq: std::sync::atomic::AtomicU64::new(1) };
         let config = cstr(&s.config_dir.to_string_lossy());
         let cert = cstr(&s.cert_dir.to_string_lossy());
         unsafe {
@@ -269,18 +280,25 @@ impl Agent {
         Err(fail(title, tr("Zeitüberschreitung beim Verbinden mit Bambu Cloud.", "Timed out connecting to Bambu Cloud.")))
     }
 
-    /// Subscribes to a printer and returns its report after a full refresh.
+    /// Subscribes to a printer and returns its report. Once a printer is subscribed, `poll`
+    /// keeps its report current, so later calls answer at once without asking it again.
     fn status(&self, dev_id: &str) -> Result<Map<String, Value>, Fail> {
         self.connect()?;
+        if let Some(k) = self.known.lock().ok().and_then(|k| k.get(dev_id).cloned())
+            && k.live
+            && k.seen.elapsed() < Duration::from_secs(30)
+            && k.report.contains_key("gcode_state")
+        {
+            return Ok(k.report);
+        }
         let id = cstr(dev_id);
         unsafe {
             ffi::bp_set_user_selected_machine(self.h, id.as_ptr());
             ffi::bp_add_subscribe(self.h, id.as_ptr());
         }
-        let pushall = cstr(r#"{"pushing":{"sequence_id":"0","command":"pushall","version":1,"push_target":1}}"#);
+        let pushall = cstr(&format!(r#"{{"pushing":{{"sequence_id":"{}","command":"pushall","version":1,"push_target":1}}}}"#, self.next_seq()));
         let until = Instant::now() + Duration::from_secs(20);
         let mut asked = Instant::now() - Duration::from_secs(10);
-        let mut report = Map::new();
         let title = tr("Der Drucker antwortet nicht", "The printer does not answer");
         while Instant::now() < until {
             // again every few seconds until the subscription is live
@@ -289,13 +307,17 @@ impl Agent {
                 asked = Instant::now();
             }
             match self.poll(Duration::from_millis(250)) {
-                Some(Event::Message { dev_id: from, json }) if from == dev_id || from.ends_with(dev_id) => {
-                    let Ok(Value::Object(msg)) = serde_json::from_str::<Value>(&json) else { continue };
-                    if let Some(Value::Object(print)) = msg.get("print") {
-                        merge(&mut report, print);
-                        if report.contains_key("gcode_state") && print.get("command").and_then(Value::as_str) == Some("push_status") {
-                            return Ok(report);
-                        }
+                Some(Event::Message { dev_id: from, json }) if from == dev_id => {
+                    let full = serde_json::from_str::<Value>(&json)
+                        .ok()
+                        .is_some_and(|m| m.pointer("/print/command").and_then(Value::as_str) == Some("push_status"));
+                    let mut known = self.known.lock().map_err(|_| fail(title, "lock"))?;
+                    if let Some(k) = known.get_mut(dev_id)
+                        && full
+                        && k.report.contains_key("gcode_state")
+                    {
+                        k.live = true;
+                        return Ok(k.report.clone());
                     }
                 }
                 Some(Event::SubscribeFailure) => {
@@ -304,10 +326,55 @@ impl Agent {
                 _ => {}
             }
         }
-        if report.contains_key("gcode_state") {
-            return Ok(report);
+        if let Some(k) = self.known.lock().ok().and_then(|k| k.get(dev_id).cloned())
+            && k.report.contains_key("gcode_state")
+        {
+            return Ok(k.report);
         }
         Err(fail(title, tr("Der Drucker hat in 20 Sekunden keinen Zustand gemeldet. Ist er eingeschaltet und verbunden?", "The printer reported no state within 20 seconds. Is it switched on and connected?")))
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Pauses, resumes, stops, changes the speed or starts a calibration, if the state of the
+    /// printer allows it, and waits for the printer to confirm.
+    fn control(&self, dev_id: &str, action: Action) -> Result<String, Fail> {
+        let title = tr("Der Drucker hat den Befehl nicht ausgeführt", "The printer did not carry out the command");
+        let report = self.status(dev_id)?;
+        let state = cloud::printer_status(&report);
+        action.allowed(&state).map_err(|e| fail(title, e))?;
+        let seq = self.next_seq();
+        let (id, msg) = (cstr(dev_id), cstr(&action.message(seq)));
+        // SAFETY: zero-terminated strings that live through the call
+        let rc = unsafe { ffi::bp_send_message(self.h, id.as_ptr(), msg.as_ptr(), action.qos(), 0) };
+        if rc != 0 {
+            return Err(fail(title, trf!("Der Befehl ließ sich nicht senden (Code {}).", "The command could not be sent (code {}).", rc)));
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            let Some(Event::Message { dev_id: from, json }) = self.poll(Duration::from_millis(250)) else { continue };
+            if from != dev_id {
+                continue;
+            }
+            let Ok(msg) = serde_json::from_str::<Value>(&json) else { continue };
+            let Some(print) = msg.get("print") else { continue };
+            let same = print.get("sequence_id").and_then(|s| s.as_str().map(String::from).or(s.as_u64().map(|n| n.to_string()))) == Some(seq.to_string());
+            if !same {
+                continue;
+            }
+            return match print.get("result").and_then(Value::as_str).unwrap_or("success").to_ascii_lowercase().as_str() {
+                "fail" | "failed" => {
+                    let reason = print.get("reason").and_then(Value::as_str).unwrap_or("").to_string();
+                    let text = if reason.is_empty() { tr("Der Drucker hat den Befehl abgelehnt.", "The printer refused the command.").to_string() } else { trf!("Der Drucker hat den Befehl abgelehnt: {}", "The printer refused the command: {}", reason) };
+                    Err(fail(title, text))
+                }
+                _ => Ok(action.done_text()),
+            };
+        }
+        // older firmware does not answer every command
+        Ok(trf!("{} Der Drucker hat es noch nicht bestätigt.", "{} The printer has not confirmed it yet.", action.sent_text()))
     }
 
     fn poll(&self, timeout: Duration) -> Option<Event> {
@@ -320,11 +387,29 @@ impl Agent {
         let (s1, s2) = (take(ev.s1), take(ev.s2));
         Some(match ev.kind {
             ffi::EV_SERVER_CONNECTED => Event::ServerConnected { code: ev.a },
-            ffi::EV_MESSAGE => Event::Message { dev_id: s1, json: s2 },
+            ffi::EV_MESSAGE => {
+                self.remember(&s1, &s2);
+                Event::Message { dev_id: s1, json: s2 }
+            }
             ffi::EV_SUBSCRIBE_FAILURE => Event::SubscribeFailure,
             ffi::EV_PRINT_STATUS => Event::PrintStatus { stage: ev.a, code: ev.b, info: s1 },
             _ => Event::Other,
         })
+    }
+
+    /// Applies a report of a printer to what is known about it.
+    fn remember(&self, dev_id: &str, json: &str) {
+        let Ok(Value::Object(msg)) = serde_json::from_str::<Value>(json) else { return };
+        let Some(Value::Object(print)) = msg.get("print") else { return };
+        // answers to commands are not part of the state
+        if print.contains_key("result") && print.get("command").and_then(Value::as_str) != Some("push_status") {
+            return;
+        }
+        if let Ok(mut known) = self.known.lock() {
+            let k = known.entry(dev_id.to_string()).or_insert_with(|| Known { report: Map::new(), seen: Instant::now(), live: false });
+            merge(&mut k.report, print);
+            k.seen = Instant::now();
+        }
     }
 
     /// Sends a sliced file. `commands` is read for `Cancel` meanwhile.
@@ -518,8 +603,10 @@ fn serve(out: &mut File) -> i32 {
             Command::Status { dev_id } => agent.status(&dev_id).map(|r| Reply::Status {
                 state: r.get("gcode_state").and_then(Value::as_str).unwrap_or("").to_string(),
                 trays: cloud::trays(&r),
+                status: Box::new(cloud::printer_status(&r)),
                 dev_id,
             }),
+            Command::Control { dev_id, action } => agent.control(&dev_id, action).map(|text| Reply::Done { text }),
             Command::Print(job) => agent.print(&job, &rx, out).map(|()| Reply::Printed),
             Command::Cancel => continue,
         };
