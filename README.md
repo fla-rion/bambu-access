@@ -19,7 +19,7 @@ Beim ersten Start übernimmt das Programm Drucker, Druckprofil und Filamente aus
 2. `Strg+3`: Drucker, Druckplatte und Filament prüfen.
 3. `Strg+4`: Druckprofil wählen und bei Bedarf Einstellungen ändern.
 4. `F5`: Slicen. Danach öffnet sich das Ergebnis mit Druckzeit, Filamentverbrauch und Warnungen.
-5. Im Ergebnis „Mit Bambu Connect drucken“ wählen.
+5. `Strg+P`: Drucker wählen und drucken. Das geht über Bambu Cloud mit der Anmeldung von Bambu Studio (nur Windows). Ohne Anmeldung hilft „Mit Bambu Connect drucken“ im Ergebnis.
 
 `F1` zeigt alle Tastenkürzel.
 
@@ -34,7 +34,7 @@ Jedes Update ist signiert und wird vor der Installation geprüft. Unter Windows 
 
 ## Grenzen
 
-- Das Programm schickt Druckaufträge nicht selbst an den Drucker. Es übergibt sie an Bambu Connect oder Bambu Studio.
+- Direkt drucken geht nur unter Windows, nur über Bambu Cloud (nicht im LAN-Modus) und nur, wenn du in Bambu Studio angemeldet bist. Das Programm nutzt dafür das Netzwerk-Plugin von Bambu Studio. Nach einem Update von Bambu Studio kann es ein Update von Bambu Access brauchen.
 - Es gibt keine 3D-Ansicht. Stützen, Nähte und Farben lassen sich deshalb nicht aufmalen. Farben können pro Modell oder ab einer Höhe gewechselt werden.
 - Beim Slicen wird die vergangene Zeit angezeigt, aber kein Prozentwert.
 - Skripte zur Nachbearbeitung des G-Codes werden nicht ausgeführt.
@@ -42,7 +42,7 @@ Jedes Update ist signiert und wird vor der Installation geprüft. Unter Windows 
 
 ## Selbst bauen
 
-Nötig sind Rust mit dem Ziel `x86_64-pc-windows-gnu`, MinGW-w64 (zum Beispiel WinLibs) und CMake im `PATH`.
+Nötig sind Rust mit dem Ziel `x86_64-pc-windows-msvc`, Visual Studio Build Tools (C++) und CMake im `PATH`.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1   # holt libclang, einmalig
@@ -93,7 +93,7 @@ On the first start the program takes over printer, print profile and filaments f
 2. `Ctrl+3`: check printer, build plate and filament.
 3. `Ctrl+4`: choose a print profile and change settings if needed.
 4. `F5`: slice. The result opens with print time, filament use and warnings.
-5. Choose “Print with Bambu Connect” in the result.
+5. `Ctrl+P`: choose the printer and print. This goes through Bambu Cloud with the sign-in of Bambu Studio (Windows only). Without a sign-in, use “Print with Bambu Connect” in the result.
 
 `F1` shows all keyboard shortcuts.
 
@@ -108,14 +108,14 @@ Every update is signed and checked before it is installed. On Windows the update
 
 ### Limits
 
-- The program does not send jobs to the printer itself. It hands them to Bambu Connect or Bambu Studio.
+- Printing directly works only on Windows, only through Bambu Cloud (not in LAN mode) and only while you are signed in to Bambu Studio. It uses the network plugin of Bambu Studio, so an update of Bambu Studio may need an update of Bambu Access.
 - There is no 3D view, so supports, seams and colours cannot be painted on. Colours can be set per model or changed at a height.
 - While slicing, the elapsed time is shown, but no percentage.
 - G-code post-processing scripts are not run.
 
 ### Build
 
-You need Rust with the target `x86_64-pc-windows-gnu`, MinGW-w64 (for example WinLibs) and CMake in the `PATH`. Run `scripts\setup.ps1` once, then `cargo build --release`. The first build compiles wxWidgets and takes a few minutes.
+You need Rust with the target `x86_64-pc-windows-msvc`, the Visual Studio Build Tools (C++) and CMake in the `PATH`. Run `scripts\setup.ps1` once, then `cargo build --release`. The first build compiles wxWidgets and takes a few minutes.
 
 ### Licence
 

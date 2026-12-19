@@ -6,9 +6,10 @@ mod printer;
 mod profiles;
 mod program;
 mod settings;
+#[cfg(windows)]
+mod print;
 mod slicing;
 mod libraries;
-mod thingiverse;
 mod update;
 pub mod widgets;
 
@@ -40,6 +41,11 @@ type Task = Box<dyn FnMut() -> Option<Box<dyn FnOnce()>>>;
 /// One tab. `show` fills it with the current state of the project.
 trait Page {
     fn show(&self);
+
+    /// Selects a setting and puts the focus on it. False if the tab has no such setting.
+    fn find(&self, _key: &'static str) -> bool {
+        false
+    }
 }
 
 struct Main {
@@ -158,6 +164,17 @@ impl App {
         if let Some(b) = book {
             b.set_selection(tab as usize);
             b.set_focus();
+        }
+    }
+
+    /// Goes to the tab of a setting and selects it there.
+    pub fn show_setting(&self, tab: Tab, key: &'static str) {
+        self.go_to(tab);
+        let page = self.main.borrow().as_ref().and_then(|m| m.pages.get(tab as usize).cloned());
+        if let Some(p) = page {
+            // filled anew, in case the change of tab has not reached it yet
+            p.show();
+            p.find(key);
         }
     }
 
@@ -318,7 +335,7 @@ impl App {
         });
         let Some(path) = path else { return false };
         let text = serde_json::to_string_pretty(&*self.project.borrow()).unwrap_or_default();
-        if let Err(e) = std::fs::write(&path, text) {
+        if let Err(e) = crate::engine::write_whole(&path, text) {
             error(&self.frame(), &job::io_problem(&path, e));
             return false;
         }
@@ -363,6 +380,7 @@ impl App {
                 return error(&self.frame(), &Problem::new(title, text));
             }
         };
+        p.repair_numbers();
         let mut notes = job::repair_selection(&mut p, &self.store.borrow());
         notes.insert(0, trf!("Projekt geöffnet. Modelle: {}.", "Project opened. Models: {}.", p.objects.len()));
         *self.project.borrow_mut() = p;
@@ -484,6 +502,9 @@ impl App {
             ABOUT => program::about(),
             DOWNLOAD => program::download(),
             UPDATE => update::check(true),
+            FIND => settings::find_dialog(),
+            #[cfg(windows)]
+            PRINT => print::print_on_printer(),
             _ => {
                 if let Some(t) = id.checked_sub(TAB).and_then(|n| Tab::ALL.get(usize::try_from(n).ok()?)) {
                     self.go_to(*t);
@@ -506,6 +527,9 @@ const KEYS: i32 = 6010;
 const ABOUT: i32 = 6011;
 const DOWNLOAD: i32 = 6012;
 const UPDATE: i32 = 6013;
+const FIND: i32 = 6014;
+#[cfg(windows)]
+const PRINT: i32 = 6015;
 const TAB: i32 = 6100;
 
 fn menu_bar() -> MenuBar {
@@ -553,10 +577,15 @@ fn menu_bar() -> MenuBar {
         let label = format!("&{} {}\tCtrl+{}", i + 1, t.title(), i + 1);
         tabs = tabs.append_item(TAB + i as i32, &label, "");
     }
+    let tabs = tabs
+        .append_separator()
+        .append_item(FIND, tr("&Einstellung finden…\tCtrl+F", "&Find setting…\tCtrl+F"), "");
     let slice = Menu::builder()
         .append_item(SLICE, slice_accel, "")
-        .append_item(CANCEL, tr("Slicen &abbrechen\tShift+F5", "&Cancel slicing\tShift+F5"), "")
-        .build();
+        .append_item(CANCEL, tr("Slicen &abbrechen\tShift+F5", "&Cancel slicing\tShift+F5"), "");
+    #[cfg(windows)]
+    let slice = slice.append_separator().append_item(PRINT, tr("Auf dem &Drucker drucken…\tCtrl+P", "&Print on printer…\tCtrl+P"), "");
+    let slice = slice.build();
     let help = Menu::builder()
         .append_item(KEYS, keys_accel, "")
         .append_item(DOWNLOAD, tr("Bambu Studio &herunterladen", "&Download Bambu Studio"), "")

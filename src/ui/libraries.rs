@@ -725,7 +725,7 @@ fn p_details_dialog(details: &ModelDetails) {
 
 // ── Download finish ───────────────────────────────────────────────────
 
-fn finish_download(result: Option<Result<Vec<PathBuf>, String>>, dialog_win: Dialog, page: &LibrariesPage) {
+fn finish_download(result: Option<Result<Vec<PathBuf>, String>>, dialog_win: Dialog, _page: &LibrariesPage) {
     match result {
         Some(Ok(paths)) => {
             let msg = if paths.len() == 1 {
@@ -743,7 +743,6 @@ fn finish_download(result: Option<Result<Vec<PathBuf>, String>>, dialog_win: Dia
                 models_open(models);
                 app().go_to(Tab::Models);
             }
-            drop(page);
         }
         Some(Err(msg)) => announce(&format!("{}: {msg}", tr("Download fehlgeschlagen", "Download failed"))),
         None => {}

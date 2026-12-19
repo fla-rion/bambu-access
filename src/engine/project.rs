@@ -296,6 +296,21 @@ impl Project {
         Ok(())
     }
 
+    /// Puts numbers back in range that only a damaged or hand-edited file can hold, and that
+    /// the lists of the window cannot show.
+    pub fn repair_numbers(&mut self) {
+        let filaments = self.filaments.len().max(1);
+        for o in &mut self.objects {
+            o.plate = o.plate.clamp(1, MAX_PLATES);
+            o.count = o.count.max(1);
+            o.filament = o.filament.clamp(1, filaments);
+        }
+        if let Some(i) = &mut self.imported {
+            i.plates = i.plates.max(1);
+            i.plate = i.plate.min(i.plates);
+        }
+    }
+
     pub fn plates(&self) -> u32 {
         self.objects.iter().map(|o| o.plate).max().unwrap_or(1)
     }
@@ -415,6 +430,15 @@ mod tests {
         assert_eq!(p.remove_filament(1), 1);
         assert_eq!(p.objects.iter().map(|o| o.filament).collect::<Vec<_>>(), [1, 1, 2]);
         assert_eq!(p.events.iter().map(|e| e.kind).collect::<Vec<_>>(), [EventKind::Filament(2), EventKind::Pause]);
+    }
+
+    #[test]
+    fn numbers_from_damaged_files_are_put_in_range() {
+        let mut p = project(vec![object(0, 0), object(99, 7)]);
+        p.objects[0].count = 0;
+        p.repair_numbers();
+        let got: Vec<_> = p.objects.iter().map(|o| (o.plate, o.filament, o.count)).collect();
+        assert_eq!(got, [(1, 1, 1), (MAX_PLATES, 3, 1)]);
     }
 
     #[test]

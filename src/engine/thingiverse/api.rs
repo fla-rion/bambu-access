@@ -18,6 +18,8 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use super::models::{Image, SearchPage, Thing, ThingDetails, ThingFile, lenient_vec};
 
 pub const BASE_URL: &str = "https://api.thingiverse.com";
+/// Largest file that is downloaded, so that a wrong answer cannot fill the drive.
+const MAX_DOWNLOAD: u64 = 2 << 30;
 
 #[derive(Debug)]
 pub enum ApiError {
@@ -31,6 +33,7 @@ pub enum ApiError {
     Io(io::Error),
     NoDownloadUrl,
     Blocked,
+    TooLarge,
 }
 
 /// In the language that is set, like every other text a screen reader speaks.
@@ -51,6 +54,11 @@ impl std::fmt::Display for ApiError {
             Self::Blocked => tr(
                 "Cloudflare hat die Anfrage blockiert. Warte kurz und versuche es erneut.",
                 "Cloudflare blocked the request. Wait and try again.",
+            )
+            .into(),
+            Self::TooLarge => tr(
+                "Die Datei ist größer als 2 GB und wird nicht geladen.",
+                "The file is larger than 2 GB and is not downloaded.",
             )
             .into(),
         };
@@ -295,9 +303,10 @@ impl Client {
                     fs::rename(&part, &dest)?;
                     return Ok(dest);
                 }
-                Err(ApiError::Blocked | ApiError::Unauthorized | ApiError::Forbidden) => {
+                // the other addresses lead to the same file and would be refused as well
+                Err(e @ (ApiError::Blocked | ApiError::Unauthorized | ApiError::Forbidden | ApiError::TooLarge)) => {
                     let _ = fs::remove_file(&part);
-                    return Err(last_err);
+                    return Err(e);
                 }
                 Err(e) => {
                     last_err = e;
@@ -344,6 +353,9 @@ impl Client {
             return Err(ApiError::Decode("got a web page instead of the file".into()));
         }
         let total = resp.body().content_length().or(size_hint);
+        if total.is_some_and(|t| t > MAX_DOWNLOAD) {
+            return Err(ApiError::TooLarge);
+        }
         let mut reader = resp.body_mut().as_reader();
         let mut out = File::create(part)?;
         let mut buf = vec![0u8; 64 * 1024];
@@ -351,8 +363,11 @@ impl Client {
         loop {
             let n = reader.read(&mut buf).map_err(|e| ApiError::Network(e.to_string()))?;
             if n == 0 { break; }
-            out.write_all(&buf[..n])?;
             done += n as u64;
+            if done > MAX_DOWNLOAD {
+                return Err(ApiError::TooLarge);
+            }
+            out.write_all(&buf[..n])?;
             progress(done, total);
         }
         out.sync_all()?;
@@ -380,11 +395,13 @@ pub fn safe_file_name(name: &str) -> String {
     let bad: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\0'];
     let s: String = name.trim().chars().map(|c| if bad.contains(&c) || c.is_control() { '_' } else { c }).collect();
     let s = s.trim_matches(['.', ' ', '_']).to_string();
-    // Windows opens a device instead of a file for these names, whatever the extension
-    let stem = s.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
-    if s.is_empty() { "download".to_string() } else if device { format!("_{s}") } else { s }
+    if s.is_empty() {
+        "download".to_string()
+    } else if crate::engine::presets::is_device_name(&s) {
+        format!("_{s}")
+    } else {
+        s
+    }
 }
 
 pub fn unique_path(dir: &Path, name: &str) -> PathBuf {

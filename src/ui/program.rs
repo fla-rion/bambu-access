@@ -43,6 +43,7 @@ impl ProgramPage {
                 announce(tr("Die Sprache ist jetzt Deutsch.", "The language is now English."));
             }));
         });
+        form.heading("Bambu Studio");
         let row = form.row();
         let path = row.text(
             &trf!("Pfad zu {}, leer für automatische Suche", "Path to {}, empty to search automatically", STUDIO_FILE),
@@ -51,7 +52,8 @@ impl ProgramPage {
         let browse = row.button(&choose_label());
         let check = row.button(tr("Pfad übernehmen und prüfen", "Apply and check path"));
         let get = form.button(tr("Bambu Studio herunterladen", "Download Bambu Studio"));
-        let state = form.reading(tr("Gefundenes Bambu Studio", "Bambu Studio that was found"), 130, true);
+        let state = form.reading(tr("Gefundenes Bambu Studio", "Bambu Studio that was found"), 130, false);
+        form.heading(tr("Updates", "Updates"));
         let channels = [
             tr("Stabil: nur veröffentlichte Versionen", "Stable: released versions only").to_string(),
             tr("Dev: neuer Stand nach jeder Änderung, kann Fehler haben", "Dev: a new build after every change, may have bugs").to_string(),
@@ -210,7 +212,7 @@ pub fn shortcuts() {
         "So druckst du ein Modell:\n\
          1. Strg+O: Modell auswählen.\n\
          2. Strg+3: Drucker, Druckplatte und Filament prüfen.\n\
-         3. Strg+4: Druckprofil wählen und bei Bedarf Einstellungen ändern.\n\
+         3. Strg+4: Druckprofil wählen und bei Bedarf Einstellungen ändern. Strg+F findet jede Einstellung.\n\
          4. F5: Slicen. Danach öffnet sich das Ergebnis mit Druckzeit und Filamentverbrauch.\n\
          5. Im Ergebnis „Mit Bambu Connect drucken“ wählen.\n\
          \n\
@@ -218,6 +220,7 @@ pub fn shortcuts() {
          Tab und Umschalt+Tab: zum nächsten oder vorigen Feld\n\
          Strg+Tab und Strg+Umschalt+Tab: zum nächsten oder vorigen Reiter\n\
          Strg+1 bis Strg+9: direkt zu einem Reiter\n\
+         Strg+F: eine Einstellung in Druck-, Filament- und Druckerprofil finden\n\
          Alt oder F10: Menü\n\
          F1: diese Hilfe\n\
          \n\
@@ -240,12 +243,12 @@ pub fn shortcuts() {
          In der Einstellungsliste:\n\
          Pfeiltasten: Einstellung wählen\n\
          Eingabe oder F2: Wert bearbeiten, Eingabe führt zurück zur Liste\n\
-         Änderungen gelten sofort. Das Suchfeld durchsucht immer alle Bereiche.\n\
+         Änderungen gelten sofort. Das Suchfeld durchsucht immer alle Bereiche, auch die Beschreibungen. Treffer im Namen stehen vorn.\n\
          Zahlen kannst du mit Komma oder Punkt schreiben.",
         "How to print a model:\n\
          1. Ctrl+O: choose a model.\n\
          2. Ctrl+3: check printer, build plate and filament.\n\
-         3. Ctrl+4: choose a print profile and change settings if needed.\n\
+         3. Ctrl+4: choose a print profile and change settings if needed. Ctrl+F finds any setting.\n\
          4. F5: slice. The result opens with print time and filament use.\n\
          5. Choose “Print with Bambu Connect” in the result.\n\
          \n\
@@ -253,6 +256,7 @@ pub fn shortcuts() {
          Tab and Shift+Tab: next or previous field\n\
          Ctrl+Tab and Ctrl+Shift+Tab: next or previous tab\n\
          Ctrl+1 to Ctrl+9: go to a tab directly\n\
+         Ctrl+F: find a setting in the print, filament and printer profile\n\
          Alt or F10: menu\n\
          F1: this help\n\
          \n\
@@ -275,7 +279,7 @@ pub fn shortcuts() {
          In the list of settings:\n\
          Arrow keys: choose a setting\n\
          Enter or F2: edit the value, Enter goes back to the list\n\
-         Changes apply at once. The search field always searches all areas.\n\
+         Changes apply at once. The search field always searches all areas, descriptions included. Matches in the name come first.\n\
          Numbers can be written with a comma or a point.",
     );
     text_dialog(tr("Bedienung und Tastenkürzel", "Usage and keyboard shortcuts"), tr("Hilfe", "Help"), text);

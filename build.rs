@@ -1,11 +1,9 @@
 //! Embeds the Windows manifest. Without it Windows hands out its old controls, which are
 //! blurry on high resolutions and which wxWidgets warns about at every start.
 //!
-//! Also links the C++ library of MinGW into the program. Otherwise it would only start on
-//! computers where MinGW is installed.
+//! Also builds the C++ bridge to the network plugin of Bambu Studio (`shim/`).
 
 use embed_manifest::{embed_manifest, new_manifest};
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// What the updater needs to know about this build. CI sets the variables; a local build gets
@@ -46,22 +44,20 @@ fn main() {
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         embed_manifest(new_manifest("BambuAccess")).expect("cannot embed the manifest");
     }
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
-        // a folder with nothing but the static version: the linker has no other choice
-        let dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo")).join("static");
-        std::fs::create_dir_all(&dir).expect("cannot create a folder for the C++ library");
-        for lib in ["libstdc++.a", "libwinpthread.a"] {
-            let out = Command::new("gcc").arg(format!("-print-file-name={lib}")).output().expect("gcc is not in the PATH");
-            let found = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            // without a folder: gcc did not find it
-            if Path::new(&found).is_absolute() {
-                std::fs::copy(&found, dir.join(lib)).expect("cannot copy the C++ library");
-            }
-        }
-        println!("cargo:rustc-link-arg=-L{}", dir.display());
-        println!("cargo:rustc-link-arg=-Wl,--start-group");
-        println!("cargo:rustc-link-arg=-lstdc++");
-        println!("cargo:rustc-link-arg=-lwinpthread");
-        println!("cargo:rustc-link-arg=-Wl,--end-group");
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        // the network plugin of Bambu Studio is built with MSVC and passes its C++ objects
+        assert!(
+            std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc"),
+            "Windows builds need the MSVC toolchain (x86_64-pc-windows-msvc)"
+        );
+        build_shim();
     }
+}
+
+/// The bridge to the network plugin of Bambu Studio, for printing (`src/engine/cloud_agent.rs`).
+/// The plugin passes C++ objects of MSVC, so the bridge must be built by MSVC as well.
+fn build_shim() {
+    println!("cargo:rerun-if-changed=shim/shim.cpp");
+    println!("cargo:rerun-if-changed=shim/bambu_abi.hpp");
+    cc::Build::new().cpp(true).file("shim/shim.cpp").flag("/std:c++17").flag("/EHsc").define("UNICODE", None).warnings(false).compile("bambushim");
 }

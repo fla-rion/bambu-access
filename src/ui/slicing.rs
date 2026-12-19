@@ -70,6 +70,7 @@ pub struct SlicePage {
 
 impl SlicePage {
     pub fn new(form: &Form) -> Rc<dyn Page> {
+        form.heading(tr("Vorbereitung", "Preparation"));
         let own = form.group(false);
         let row = own.row();
         let arrange = row.check(tr("Modelle automatisch anordnen", "Arrange models automatically"), true);
@@ -111,6 +112,7 @@ impl SlicePage {
         });
 
         let by_height = form.group(true);
+        by_height.heading(tr("Während des Drucks", "During the print"));
         let events = by_height.list(
             tr("Pausen und Filamentwechsel nach Höhe, auf Platte 1", "Pauses and filament changes by height, on plate 1"),
             90,
@@ -121,6 +123,7 @@ impl SlicePage {
         let add_change = row.button(tr("Filamentwechsel hinzufügen…", "Add filament change…"));
         let remove = row.button(tr("Eintrag entfernen", "Remove entry"));
 
+        form.heading(tr("Ausgabe", "Output"));
         let row = form.row();
         let name = row.text(tr("Name der Ausgabedatei", "Name of the output file"), "");
         let dir = row.text(tr("Ausgabeordner", "Output folder"), &app().config.borrow().output_dir.to_string_lossy());
@@ -295,11 +298,18 @@ pub fn clean_up() {
     let _ = std::fs::remove_dir_all(temp_dir());
 }
 
-/// Every job gets a folder of its own, removed when the next one starts.
+/// Every job gets a folder of its own, removed when the next one starts. The folder of the
+/// result on display stays: its G-code is still offered for saving after an export or a
+/// failed attempt.
 fn job_dir() -> PathBuf {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let base = temp_dir();
-    let _ = std::fs::remove_dir_all(&base);
+    let shown = app().report.borrow().as_ref().and_then(|r| r.plates.first()).and_then(|p| p.gcode.parent().map(Path::to_path_buf));
+    for old in std::fs::read_dir(&base).into_iter().flatten().flatten() {
+        if Some(old.path()) != shown {
+            let _ = std::fs::remove_dir_all(old.path());
+        }
+    }
     base.join(COUNT.fetch_add(1, Ordering::Relaxed).to_string())
 }
 
@@ -494,15 +504,22 @@ impl ResultPage {
         let text = form.reading(tr("Ergebnis des Slicens", "Result of slicing"), 300, true);
         RESULT.set(Some(text));
         let buttons = form.group(false);
+        buttons.heading(tr("Drucken", "Printing"));
+        // printing first, then what to do with the file
         let row = buttons.row();
         #[cfg(windows)]
-        let connect = row.button(tr("Mit Bambu Connect drucken", "Print with Bambu Connect"));
+        {
+            let direct = row.button(tr("Auf dem Drucker drucken…", "Print on printer…"));
+            direct.on_click(|_| super::print::print_on_printer());
+            let connect = row.button(tr("Mit Bambu Connect drucken", "Print with Bambu Connect"));
+            connect.on_click(|_| print_with_connect());
+        }
         let studio = row.button(tr("In Bambu Studio öffnen", "Open in Bambu Studio"));
+        buttons.heading(tr("Datei", "File"));
+        let row = buttons.row();
         let folder = row.button(tr("Ordner öffnen", "Open folder"));
         let copy = row.button(tr("Druckdatei kopieren nach…", "Copy print file to…"));
         let gcode = row.button(tr("Reinen G-Code speichern…", "Save plain G-code…"));
-        #[cfg(windows)]
-        connect.on_click(|_| print_with_connect());
         studio.on_click(|_| {
             let Some(s) = app().need_studio() else { return };
             let Some(f) = result_file() else { return };
@@ -549,12 +566,12 @@ impl Page for ResultPage {
 fn not_opened(path: &Path) -> Problem {
     Problem::new(
         tr("Das lässt sich nicht öffnen", "This cannot be opened"),
-        trf!("Windows konnte nicht öffnen:\n{}", "Windows could not open:\n{}", path.display()),
+        trf!("Das System konnte nicht öffnen:\n{}", "The system could not open:\n{}", path.display()),
     )
 }
 
 /// The sliced file, if it is still where it was saved.
-fn result_file() -> Option<PathBuf> {
+pub(super) fn result_file() -> Option<PathBuf> {
     let f = app().report.borrow().as_ref()?.file.clone();
     if f.is_file() {
         return Some(f);

@@ -419,8 +419,11 @@ impl Store {
         out.extend(changes.clone());
         let dir = self.own_dir.join(ty.dir());
         fs::create_dir_all(&dir)?;
-        let path = dir.join(format!("{}.json", file_name(new_name)));
-        fs::write(&path, serde_json::to_string_pretty(&out)?)?;
+        // Replacing keeps the file. A new name gets a file of its own, even if it only differs
+        // from another one by characters a file name cannot hold, or by upper and lower case.
+        let old = self.user.get(&ty).and_then(|m| m.get(new_name)).filter(|e| e.origin == Origin::Own).map(|e| e.path.clone());
+        let path = old.unwrap_or_else(|| super::thingiverse::api::unique_path(&dir, &format!("{}.json", file_name(new_name))));
+        super::write_whole(&path, serde_json::to_string_pretty(&out)?)?;
         self.user.entry(ty).or_default().insert(new_name.into(), Entry::new(path, Origin::Own));
         self.flat.borrow_mut().clear();
         self.list_printers();
@@ -444,6 +447,53 @@ impl Store {
 pub fn file_name(name: &str) -> String {
     let s: String =
         name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).take(100).collect();
-    let s = s.trim().trim_end_matches('.').to_string();
-    if s.is_empty() { "_".into() } else { s }
+    // Windows drops dots and spaces at the end, so the file would get another name
+    let s = s.trim().trim_end_matches(['.', ' ']).to_string();
+    if s.is_empty() {
+        "_".into()
+    } else if is_device_name(&s) {
+        format!("_{s}")
+    } else {
+        s
+    }
+}
+
+/// Windows opens a device instead of a file for these names, whatever the extension.
+pub fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_are_safe_on_windows() {
+        assert_eq!(file_name("PLA: rot/blau"), "PLA_ rot_blau");
+        assert_eq!(file_name("con"), "_con");
+        assert_eq!(file_name("NUL.gcode"), "_NUL.gcode");
+        assert_eq!(file_name("com1"), "_com1");
+        assert_eq!(file_name("Console"), "Console");
+        assert_eq!(file_name("Druck. . "), "Druck");
+        assert_eq!(file_name(" .. "), "_");
+    }
+
+    #[test]
+    fn own_profiles_with_similar_names_get_files_of_their_own() {
+        let dir = std::env::temp_dir().join(format!("bambu-access-presets-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = Store::load(&dir.join("none"), None, &dir);
+        let changes = Values::from_iter([("layer_height".to_string(), Value::from("0.1"))]);
+        for name in ["Mein PLA", "mein pla", "Mein/PLA", "Mein_PLA"] {
+            store.save_own(PresetType::Filament, name, "x", "", &changes).unwrap();
+        }
+        // saving under the same name again replaces the file
+        store.save_own(PresetType::Filament, "Mein PLA", "x", "", &changes).unwrap();
+        assert_eq!(fs::read_dir(dir.join("filament")).unwrap().count(), 4);
+        let reloaded = Store::load(&dir.join("none"), None, &dir);
+        assert_eq!(reloaded.user[&PresetType::Filament].len(), 4);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

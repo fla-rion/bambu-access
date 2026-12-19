@@ -109,7 +109,8 @@ impl Config {
                 None
             }
         };
-        fs::write(file, serde_json::to_string_pretty(&stored)?)
+        // a half-written file would lose every option and the token at the next start
+        super::write_whole(file, serde_json::to_string_pretty(&stored)?)
     }
 }
 

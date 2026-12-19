@@ -24,8 +24,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_Globalization",
     "Win32_Security_Cryptography",
     "Win32_System_Com",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
@@ -43,3 +45,5 @@ strip = true
 [build-dependencies]
 # embed-manifest is Windows-only but is a pure-Rust crate; guarded in build.rs
 embed-manifest = "1.5.1"
+# builds shim/shim.cpp, the bridge to the network plugin of Bambu Studio
+cc = "1.2"

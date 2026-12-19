@@ -267,4 +267,8 @@ impl Page for ProfilePage {
         *self.names.borrow_mut() = names;
         self.view.set_target(t);
     }
+
+    fn find(&self, key: &'static str) -> bool {
+        self.view.select(key)
+    }
 }

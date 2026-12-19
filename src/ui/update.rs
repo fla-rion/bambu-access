@@ -55,7 +55,7 @@ fn quit_for_update() {
     if a.dirty.get() && has_work {
         let text = serde_json::to_string_pretty(&*a.project.borrow()).unwrap_or_default();
         let _ = std::fs::create_dir_all(config::dir());
-        let _ = std::fs::write(recovery_file(), text);
+        let _ = crate::engine::write_whole(&recovery_file(), text);
         match a.file.borrow().as_ref() {
             Some(origin) => {
                 let _ = std::fs::write(recovery_origin(), origin.to_string_lossy().as_bytes());

@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 use wxdragon::prelude::*;
 
 const GAP: i32 = 6;
+/// Space above each control with its label, and around a whole page, so that the blocks of a
+/// page stand apart instead of running into each other and into the edge of the window.
+const BLOCK: i32 = 10;
+const MARGIN: i32 = 12;
 /// wxALIGN_BOTTOM, which wxdragon leaves out. Lines buttons up with the fields next to them.
 const ALIGN_BOTTOM: SizerFlag = SizerFlag::from_bits_retain(0x400);
 
@@ -35,7 +39,7 @@ impl Form {
     pub fn new(parent: &dyn WxWidget) -> Self {
         let form = Self::bare(parent);
         let outer = BoxSizer::builder(Orientation::Vertical).build();
-        outer.add_sizer(&form.sizer, 1, SizerFlag::Expand | SizerFlag::Bottom, GAP);
+        outer.add_sizer(&form.sizer, 1, SizerFlag::Expand | SizerFlag::All, MARGIN);
         form.panel.set_sizer(outer, true);
         form
     }
@@ -78,10 +82,10 @@ impl Form {
         // no spacers here: they would stay behind as gaps when the control is hidden
         let column = BoxSizer::builder(Orientation::Vertical).build();
         if let Some(l) = label {
-            column.add(&l, 0, side | SizerFlag::Top, GAP);
+            column.add(&l, 0, side | SizerFlag::Top, BLOCK);
             column.add(w, i32::from(grow), side, GAP);
         } else {
-            column.add(w, i32::from(grow), side | SizerFlag::Top, GAP);
+            column.add(w, i32::from(grow), side | SizerFlag::Top, BLOCK);
         }
         let place = if self.horizontal { ALIGN_BOTTOM } else { SizerFlag::Expand };
         self.sizer.add_sizer(&column, i32::from(grow || self.horizontal), place, 0);
@@ -89,6 +93,20 @@ impl Form {
 
     pub fn label(&self, text: &str) -> StaticText {
         StaticText::builder(&self.panel).with_label(&esc(text)).build()
+    }
+
+    /// A heading that splits a page into parts the eye can find. Only for looking at: every
+    /// control below still has its own full name for screen readers.
+    pub fn heading(&self, text: &str) -> StaticText {
+        let t = self.label(text);
+        if let Some(mut font) = t.get_font() {
+            font.make_bold();
+            font.set_point_size(font.get_point_size() + 1);
+            t.set_font(&font);
+        }
+        let side = SizerFlag::Left | SizerFlag::Right | SizerFlag::Top | SizerFlag::Expand;
+        self.sizer.add(&t, 0, side, GAP * 2);
+        t
     }
 
     /// Plain text that is not needed for operating the page.
@@ -350,6 +368,19 @@ pub fn dialog(
     cancel: bool,
     build: impl FnOnce(&Form, Dialog) -> Box<dyn Fn() -> bool>,
 ) -> bool {
+    let buttons = if cancel { (tr("OK", "OK"), Some(tr("Abbrechen", "Cancel"))) } else { (tr("Schließen", "Close"), None) };
+    dialog_with(parent, title, size, buttons, build)
+}
+
+/// Like `dialog`, with own labels for the buttons: the first one accepts, the second one cancels.
+pub fn dialog_with(
+    parent: &dyn WxWidget,
+    title: &str,
+    size: (i32, i32),
+    (ok_label, cancel_label): (&str, Option<&str>),
+    build: impl FnOnce(&Form, Dialog) -> Box<dyn Fn() -> bool>,
+) -> bool {
+    let cancel = cancel_label.is_some();
     let d = Dialog::builder(parent, title)
         .with_style(DialogStyle::DefaultDialogStyle | DialogStyle::ResizeBorder)
         .with_size(size.0, size.1)
@@ -361,9 +392,9 @@ pub fn dialog(
     push_status(line);
     let accept = build(&form, d);
     let row = form.row();
-    let ok = row.button_id(if cancel { tr("OK", "OK") } else { tr("Schließen", "Close") }, ID_OK);
-    if cancel {
-        row.button_id(tr("Abbrechen", "Cancel"), ID_CANCEL);
+    let ok = row.button_id(ok_label, ID_OK);
+    if let Some(label) = cancel_label {
+        row.button_id(label, ID_CANCEL);
         d.set_escape_id(ID_CANCEL);
     } else {
         d.set_escape_id(ID_OK);

@@ -2,15 +2,15 @@
 //! field for the selected one. Used for the print, filament and printer profile and for
 //! the settings of single models and height ranges.
 
-use super::widgets::{Form, relabel, set_items, set_line, set_list};
-use super::{announce, app};
+use super::widgets::{Form, dialog, relabel, set_items, set_line, set_list};
+use super::{Tab, announce, app};
 use crate::engine::i18n::tr;
 use crate::engine::options::{self, Kind, NIL, OptionDef, Page, TABLE, elements};
 use crate::engine::presets::{PresetType, Values};
 use crate::trf;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use wxdragon::prelude::*;
 
@@ -87,13 +87,47 @@ struct State {
     rows: Vec<Row>,
     /// How often a label occurs, to tell "Type" and "Type" apart.
     labels: HashMap<&'static str, u32>,
+    /// Shown whatever the filters say, after "Find setting" led here.
+    pinned: Option<&'static str>,
+    /// The list mixes areas, so every line says where it belongs.
+    wide: bool,
+}
+
+/// The values of a setting: changed, from the profile, or the value without a profile.
+fn values_of(base: &Values, changes: &Values, key: &str) -> Vec<String> {
+    let v = changes.get(key).or_else(|| base.get(key));
+    let v = v.map(elements).filter(|v| !v.is_empty());
+    v.unwrap_or_else(|| options::def(key).map(|d| elements(&d.fallback())).unwrap_or_default())
+}
+
+/// Lower-case words of a search.
+fn words(typed: &str) -> Vec<String> {
+    typed.to_lowercase().split_whitespace().map(String::from).collect()
+}
+
+/// How well a setting fits a search: 0 by its name, 1 by its area or another name, 2 only by
+/// its description. None if it does not fit.
+fn rank(words: &[String], key: &str, d: &'static OptionDef, group: &str, page: &str) -> Option<u8> {
+    let fits = |text: &str| {
+        let text = text.to_lowercase();
+        words.iter().all(|w| text.contains(w.as_str()))
+    };
+    // the English name and the internal one are what guides and forums use
+    let other = format!("{} {} {group} {page} {key}", name(d), d.label.en);
+    if fits(name(d)) {
+        Some(0)
+    } else if fits(&other) {
+        Some(1)
+    } else if d.tooltip.as_ref().is_some_and(|t| fits(&format!("{other} {}", t.get()))) {
+        Some(2)
+    } else {
+        None
+    }
 }
 
 impl State {
     fn values(&self, key: &str) -> Vec<String> {
-        let v = self.changes.get(key).or_else(|| self.base.get(key));
-        let v = v.map(elements).filter(|v| !v.is_empty());
-        v.unwrap_or_else(|| options::def(key).map(|d| elements(&d.fallback())).unwrap_or_default())
+        values_of(&self.base, &self.changes, key)
     }
 
     fn raw(&self, row: &Row) -> String {
@@ -119,6 +153,9 @@ impl State {
         let mut s = format!("{}: {}", self.label(row, d), d.display(&self.raw(row)));
         if self.changes.contains_key(row.key) {
             s.push_str(tr(" (geändert)", " (changed)"));
+        }
+        if self.wide {
+            s.push_str(&trf!(", Bereich {}", ", area {}", self.target.pages()[row.page].title.get()));
         }
         s
     }
@@ -189,7 +226,7 @@ impl SettingsView {
         let reset = buttons.button(tr("Auf Profilwert zurücksetzen", "Reset to profile value"));
         let reset_all = buttons.button(tr("Alle Änderungen zurücksetzen", "Reset all changes"));
 
-        let state = State { target, base: Values::new(), changes: Values::new(), rows: Vec::new(), labels };
+        let state = State { target, base: Values::new(), changes: Values::new(), rows: Vec::new(), labels, pinned: None, wide: false };
         let v = Self {
             form: *form,
             search,
@@ -213,17 +250,17 @@ impl SettingsView {
             on_change,
         };
         let c = v.clone();
-        v.search.on_text_updated(move |_| c.refresh());
+        v.search.on_text_updated(move |_| c.filter_changed());
         let c = v.clone();
-        v.page.on_selection_changed(move |_| c.refresh());
+        v.page.on_selection_changed(move |_| c.filter_changed());
         let c = v.clone();
         v.level.on_selection_changed(move |_| {
             let l = LEVELS[c.level.get_selection().unwrap_or(0) as usize];
             app().config.borrow_mut().level = l;
-            c.refresh();
+            c.filter_changed();
         });
         let c = v.clone();
-        v.changed_only.on_toggled(move |_| c.refresh());
+        v.changed_only.on_toggled(move |_| c.filter_changed());
         let c = v.clone();
         v.list.on_selection_changed(move |_| c.show_editor());
         // Windows keeps Enter from lists, so it has to be caught before
@@ -299,8 +336,32 @@ impl SettingsView {
         Some((i, d))
     }
 
+    /// The user changed the search or a filter: from now on these decide what is listed.
+    fn filter_changed(&self) {
+        self.state.borrow_mut().pinned = None;
+        self.refresh();
+    }
+
+    /// Shows one setting whatever the filters said before, and puts the focus on it.
+    /// Returns false if this view does not have it.
+    pub fn select(&self, key: &'static str) -> bool {
+        let page = self.state.borrow().target.pages().iter().position(|p| p.groups.iter().any(|g| g.keys.iter().any(|k| k == key)));
+        let Some(page) = page else { return false };
+        // change_value and set_selection do not fire the events that would unpin it again
+        self.search.change_value("");
+        self.changed_only.set_value(false);
+        self.page.set_selection(page as u32 + 1);
+        self.state.borrow_mut().pinned = Some(key);
+        self.refresh();
+        let Some(i) = self.state.borrow().rows.iter().position(|r| r.key == key) else { return false };
+        self.list.set_selection(i as u32, true);
+        self.show_editor();
+        self.list.set_focus();
+        true
+    }
+
     fn refresh(&self) {
-        let words: Vec<String> = self.search.get_value().to_lowercase().split_whitespace().map(String::from).collect();
+        let words = words(&self.search.get_value());
         let area = self.page.get_selection().unwrap_or(0) as usize;
         let changed_only = self.changed_only.get_value();
         let level = LEVELS[self.level.get_selection().unwrap_or(0) as usize];
@@ -308,7 +369,7 @@ impl SettingsView {
             let s = self.state.borrow();
             (s.rows[i].key, s.rows[i].element)
         });
-        let mut rows = Vec::new();
+        let mut rows: Vec<(u8, Row)> = Vec::new();
         {
             let s = self.state.borrow();
             for (pi, p) in s.target.pages().iter().enumerate() {
@@ -316,25 +377,31 @@ impl SettingsView {
                     for key in &g.keys {
                         let Some(d) = options::def(key).filter(|d| s.target.allows(key, d)) else { continue };
                         // searching looks everywhere: nobody knows in which area a setting is
-                        let wanted = if !words.is_empty() {
-                            let text = format!("{} {} {} {key}", name(d), g.title.get(), p.title.get()).to_lowercase();
-                            words.iter().all(|w| text.contains(w))
+                        let fit = if !words.is_empty() {
+                            rank(&words, key, d, g.title.get(), p.title.get())
                         } else if changed_only {
-                            true
+                            Some(0)
                         } else {
-                            (area == 0 || area == pi + 1) && d.mode <= level
+                            let level_fits = d.mode <= level || s.pinned == Some(key.as_str());
+                            ((area == 0 || area == pi + 1) && level_fits).then_some(0)
                         };
-                        if wanted && (!changed_only || s.changes.contains_key(key)) {
-                            rows.extend((0..s.values(key).len()).map(|element| Row { key, element, page: pi, group: gi }));
+                        if let Some(fit) = fit
+                            && (!changed_only || s.changes.contains_key(key))
+                        {
+                            rows.extend((0..s.values(key).len()).map(|element| (fit, Row { key, element, page: pi, group: gi })));
                         }
                     }
                 }
             }
         }
+        // names that fit come first, settings found by their description last
+        rows.sort_by_key(|(fit, _)| *fit);
+        let rows: Vec<Row> = rows.into_iter().map(|(_, r)| r).collect();
         let keep = old.and_then(|(k, e)| rows.iter().position(|r| r.key == k && r.element == e));
         let lines: Vec<String> = {
             let mut s = self.state.borrow_mut();
             s.rows = rows;
+            s.wide = !words.is_empty() || changed_only || area == 0;
             s.rows.iter().map(|r| s.line(r)).collect()
         };
         set_list(&self.list, &lines, keep);
@@ -500,19 +567,20 @@ impl SettingsView {
 
     fn reset(&self) {
         let Some((i, d)) = self.current() else { return };
-        {
+        // taken now: with "Show only changed" the row is gone after the refresh
+        let (key, element, label) = {
             let mut s = self.state.borrow_mut();
-            let key = s.rows[i].key;
+            let (key, element) = (s.rows[i].key, s.rows[i].element);
+            let label = s.label(&s.rows[i], d);
             s.changes.shift_remove(key);
             let changes = s.changes.clone();
             s.target.with_changes(|c| *c = changes);
-        }
+            (key, element, label)
+        };
         app().touch();
         self.refresh();
-        let s = self.state.borrow();
-        if let Some(r) = s.rows.get(i) {
-            announce(&trf!("{} ist wieder {}", "{} is back to {}", s.label(r, d), d.display(&s.raw(r))));
-        }
+        let value = self.state.borrow().values(key).get(element).cloned().unwrap_or_default();
+        announce(&trf!("{} ist wieder {}", "{} is back to {}", label, d.display(&value)));
         (self.on_change)();
     }
 
@@ -607,4 +675,114 @@ fn describe(s: &State, row: &Row, d: &OptionDef) -> String {
     let area = if group.is_empty() { page.title.get().to_string() } else { format!("{}, {group}", page.title.get()) };
     out.push(trf!("Bereich: {}. Interner Name: {}", "Area: {}. Internal name: {}", area, row.key));
     out.join("\n")
+}
+
+/// A setting found by `find`: the tab it is on and its line in the list of results.
+pub struct Found {
+    pub tab: Tab,
+    pub key: &'static str,
+    pub line: String,
+}
+
+/// The profiles that "Find setting" searches. The filament profile shows filament 1.
+const PROFILES: [(Tab, Target); 3] =
+    [(Tab::Process, Target::Process), (Tab::Filament, Target::Filament(0)), (Tab::Machine, Target::Machine)];
+
+/// Searches the print, filament and printer profile at once, because nobody can know in
+/// which of them a setting is. Names that fit come first.
+pub fn find(typed: &str) -> Vec<Found> {
+    let words = words(typed);
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<(u8, Found)> = Vec::new();
+    for (tab, target) in PROFILES {
+        let base = target.base();
+        let changes = target.with_changes(|c| c.clone()).unwrap_or_default();
+        // some settings appear on more than one page
+        let mut seen = HashSet::new();
+        for p in target.pages() {
+            for g in &p.groups {
+                for key in &g.keys {
+                    let Some(d) = options::def(key) else { continue };
+                    let Some(fit) = rank(&words, key, d, g.title.get(), p.title.get()) else { continue };
+                    if !seen.insert(key.as_str()) {
+                        continue;
+                    }
+                    let value: Vec<String> = values_of(&base, &changes, key).iter().map(|v| d.display(v)).collect();
+                    let mut line = format!("{}: {}", name(d).trim(), value.join(", "));
+                    if changes.contains_key(key) {
+                        line.push_str(tr(" (geändert)", " (changed)"));
+                    }
+                    line.push_str(&format!(", {}, {}", tab.title(), p.title.get()));
+                    found.push((fit, Found { tab, key, line }));
+                }
+            }
+        }
+    }
+    found.sort_by_key(|(fit, _)| *fit);
+    found.into_iter().map(|(_, f)| f).collect()
+}
+
+/// Asks for a setting in all profiles and goes to the one chosen.
+pub fn find_dialog() {
+    let found: Rc<RefCell<Vec<Found>>> = Default::default();
+    let chosen: Rc<Cell<Option<usize>>> = Default::default();
+    let (hits, pick) = (found.clone(), chosen.clone());
+    let title = tr("Einstellung finden", "Find setting");
+    let ok = dialog(&app().frame(), title, (760, 480), true, move |form, d| {
+        let search = form.text(
+            tr("Suchen in Druck-, Filament- und Druckerprofil", "Search the print, filament and printer profile"),
+            "",
+        );
+        let list = form.list(tr("Gefundene Einstellungen, Eingabe wechselt dorthin", "Settings found, Enter goes there"), 260, true);
+        let h = hits.clone();
+        search.on_text_updated(move |_| {
+            let new = find(&search.get_value());
+            let lines: Vec<String> = new.iter().map(|f| f.line.clone()).collect();
+            set_list(&list, &lines, Some(0));
+            announce(&trf!("Gefundene Einstellungen: {}", "Settings found: {}", lines.len()));
+            *h.borrow_mut() = new;
+        });
+        // Down and Enter lead from the field to the results
+        search.on_char_hook(move |e| {
+            if let WindowEventData::Keyboard(k) = &e
+                && matches!(k.get_key_code(), Some(WXK_DOWN | WXK_RETURN))
+                && list.get_count() > 0
+            {
+                list.set_focus();
+                return;
+            }
+            e.skip(true);
+        });
+        // Windows keeps Enter from lists, so it has to be caught before
+        let p = pick.clone();
+        list.on_char_hook(move |e| {
+            if let WindowEventData::Keyboard(k) = &e
+                && k.get_key_code() == Some(WXK_RETURN)
+            {
+                if let Some(i) = list.get_selection() {
+                    p.set(Some(i as usize));
+                    d.end_modal(ID_OK);
+                }
+                return;
+            }
+            e.skip(true);
+        });
+        search.set_focus();
+        let h = hits.clone();
+        Box::new(move || {
+            let i = list.get_selection().map(|i| i as usize).filter(|i| *i < h.borrow().len());
+            pick.set(i);
+            if i.is_none() {
+                announce(tr("Gib zuerst einen Suchbegriff ein und wähle eine Einstellung.", "First type a search and choose a setting."));
+                search.set_focus();
+            }
+            i.is_some()
+        })
+    });
+    let hit = chosen.get().and_then(|i| found.borrow().get(i).map(|f| (f.tab, f.key)));
+    if let (true, Some((tab, key))) = (ok, hit) {
+        app().show_setting(tab, key);
+    }
 }
