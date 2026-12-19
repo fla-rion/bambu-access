@@ -33,6 +33,9 @@ pub struct Config {
     pub check_updates: bool,
     /// The build that ran last (`update::describe_build`), to say after an update that it happened.
     pub last_build: Option<String>,
+    /// Id of the printer last chosen for printing or on the printer tab. Also tells that
+    /// printing through Bambu Cloud is in use, so the connection is prepared at start.
+    pub last_printer: String,
 }
 
 impl Config {
@@ -54,7 +57,7 @@ impl Config {
 impl Default for Config {
     fn default() -> Self {
         let docs = platform::documents_dir();
-        Self { lang: None, studio_path: String::new(), output_dir: docs.join("Bambu Access"), level: 0, last: None, thingiverse_token: None, thingiverse_token_protected: None, update_channel: None, check_updates: true, last_build: None }
+        Self { lang: None, studio_path: String::new(), output_dir: docs.join("Bambu Access"), level: 0, last: None, thingiverse_token: None, thingiverse_token_protected: None, update_channel: None, check_updates: true, last_build: None, last_printer: String::new() }
     }
 }
 

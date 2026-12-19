@@ -881,6 +881,11 @@ impl Client {
         }
     }
 
+    /// False once the second process has ended, for example after a crash of the plugin.
+    pub fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     /// Asks a running print to stop. Works while `request` waits.
     pub fn canceller(&self) -> impl Fn() + Send + 'static {
         let stdin = self.stdin.clone();

@@ -10,6 +10,8 @@ mod settings;
 mod monitor;
 #[cfg(windows)]
 mod print;
+#[cfg(windows)]
+mod session;
 mod slicing;
 mod libraries;
 mod update;
@@ -104,10 +106,28 @@ pub enum Tab {
     Slice,
     Result,
     Program,
+    /// Last, so that it can be left out where printing through Bambu Cloud does not work
+    /// without moving the other tabs.
+    #[cfg(windows)]
+    Status,
 }
 
 impl Tab {
-    const ALL: [Self; 9] = [
+    #[cfg(windows)]
+    const ALL: &[Self] = &[
+        Self::Thingiverse,
+        Self::Models,
+        Self::Printer,
+        Self::Process,
+        Self::Filament,
+        Self::Machine,
+        Self::Slice,
+        Self::Result,
+        Self::Program,
+        Self::Status,
+    ];
+    #[cfg(not(windows))]
+    const ALL: &[Self] = &[
         Self::Thingiverse,
         Self::Models,
         Self::Printer,
@@ -130,6 +150,8 @@ impl Tab {
             Self::Slice => tr("Slicen", "Slice"),
             Self::Result => tr("Ergebnis", "Result"),
             Self::Program => tr("Optionen", "Options"),
+            #[cfg(windows)]
+            Self::Status => tr("Druckerstatus", "Printer status"),
         }
     }
 }
@@ -159,6 +181,14 @@ impl App {
         }
         self.stale.set(true);
         self.set_title();
+    }
+
+    /// The tab on display.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn current_tab(&self) -> Option<Tab> {
+        let main = self.main.borrow();
+        let m = main.as_ref()?;
+        Tab::ALL.get(usize::try_from(m.book.selection()).ok()?).copied()
     }
 
     pub fn go_to(&self, tab: Tab) {
@@ -416,7 +446,7 @@ impl App {
         self.status.borrow_mut().push(line);
 
         let mut pages: Vec<Rc<dyn Page>> = Vec::new();
-        for t in Tab::ALL {
+        for &t in Tab::ALL {
             let form = Form::new(&book);
             let page: Rc<dyn Page> = match t {
                 Tab::Thingiverse => libraries::LibrariesPage::new(&form),
@@ -426,6 +456,8 @@ impl App {
                 Tab::Slice => slicing::SlicePage::new(&form),
                 Tab::Result => slicing::ResultPage::new(&form),
                 Tab::Program => program::ProgramPage::new(&form),
+                #[cfg(windows)]
+                Tab::Status => monitor::StatusPage::new(&form),
             };
             book.add_page(&form.panel, t.title(), false, None);
             pages.push(page);
@@ -507,8 +539,6 @@ impl App {
             FIND => settings::find_dialog(),
             #[cfg(windows)]
             PRINT => print::print_on_printer(),
-            #[cfg(windows)]
-            MONITOR => monitor::printer_control(),
             _ => {
                 if let Some(t) = id.checked_sub(TAB).and_then(|n| Tab::ALL.get(usize::try_from(n).ok()?)) {
                     self.go_to(*t);
@@ -534,8 +564,6 @@ const UPDATE: i32 = 6013;
 const FIND: i32 = 6014;
 #[cfg(windows)]
 const PRINT: i32 = 6015;
-#[cfg(windows)]
-const MONITOR: i32 = 6016;
 const TAB: i32 = 6100;
 
 fn menu_bar() -> MenuBar {
@@ -577,10 +605,11 @@ fn menu_bar() -> MenuBar {
         let label = if *t == Tab::Program {
             format!("&{} {}\tCtrl+,", i + 1, t.title())
         } else {
-            format!("&{} {}\tCtrl+{}", i + 1, t.title(), i + 1)
+            format!("&{} {}\tCtrl+{}", (i + 1) % 10, t.title(), (i + 1) % 10)
         };
         #[cfg(not(target_os = "macos"))]
-        let label = format!("&{} {}\tCtrl+{}", i + 1, t.title(), i + 1);
+        // the tenth tab gets Ctrl+0
+        let label = format!("&{} {}\tCtrl+{}", (i + 1) % 10, t.title(), (i + 1) % 10);
         tabs = tabs.append_item(TAB + i as i32, &label, "");
     }
     let tabs = tabs
@@ -590,11 +619,7 @@ fn menu_bar() -> MenuBar {
         .append_item(SLICE, slice_accel, "")
         .append_item(CANCEL, tr("Slicen &abbrechen\tShift+F5", "&Cancel slicing\tShift+F5"), "");
     #[cfg(windows)]
-    let slice = slice.append_separator().append_item(PRINT, tr("Auf dem &Drucker drucken…\tCtrl+P", "&Print on printer…\tCtrl+P"), "").append_item(
-        MONITOR,
-        tr("Drucker&status und Steuerung…\tCtrl+Shift+P", "Printer s&tatus and control…\tCtrl+Shift+P"),
-        "",
-    );
+    let slice = slice.append_separator().append_item(PRINT, tr("Auf dem &Drucker drucken…\tCtrl+P", "&Print on printer…\tCtrl+P"), "");
     let slice = slice.build();
     let help = Menu::builder()
         .append_item(KEYS, keys_accel, "")
@@ -687,6 +712,11 @@ pub fn run() {
         }
         if app.config.borrow().check_updates {
             update::check(false);
+        }
+        // whoever printed through Bambu Cloud before finds the printer tab ready
+        #[cfg(windows)]
+        if !app.config.borrow().last_printer.is_empty() {
+            session::prepare();
         }
     });
     if let Err(e) = result {

@@ -284,40 +284,25 @@ impl Agent {
     /// keeps its report current, so later calls answer at once without asking it again.
     fn status(&self, dev_id: &str) -> Result<Map<String, Value>, Fail> {
         self.connect()?;
-        if let Some(k) = self.known.lock().ok().and_then(|k| k.get(dev_id).cloned())
-            && k.live
-            && k.seen.elapsed() < Duration::from_secs(30)
-            && k.report.contains_key("gcode_state")
-        {
-            return Ok(k.report);
+        // reports that came while nobody asked
+        while self.poll(Duration::ZERO).is_some() {}
+        if let Some(report) = self.live_report(dev_id) {
+            return Ok(report);
         }
-        let id = cstr(dev_id);
-        unsafe {
-            ffi::bp_set_user_selected_machine(self.h, id.as_ptr());
-            ffi::bp_add_subscribe(self.h, id.as_ptr());
-        }
-        let pushall = cstr(&format!(r#"{{"pushing":{{"sequence_id":"{}","command":"pushall","version":1,"push_target":1}}}}"#, self.next_seq()));
-        let until = Instant::now() + Duration::from_secs(20);
-        let mut asked = Instant::now() - Duration::from_secs(10);
         let title = tr("Der Drucker antwortet nicht", "The printer does not answer");
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut asked = Instant::now();
+        self.subscribe(dev_id);
         while Instant::now() < until {
             // again every few seconds until the subscription is live
             if asked.elapsed() > Duration::from_secs(3) {
-                unsafe { ffi::bp_send_message(self.h, id.as_ptr(), pushall.as_ptr(), 0, 0) };
+                self.ask_report(dev_id);
                 asked = Instant::now();
             }
-            match self.poll(Duration::from_millis(250)) {
-                Some(Event::Message { dev_id: from, json }) if from == dev_id => {
-                    let full = serde_json::from_str::<Value>(&json)
-                        .ok()
-                        .is_some_and(|m| m.pointer("/print/command").and_then(Value::as_str) == Some("push_status"));
-                    let mut known = self.known.lock().map_err(|_| fail(title, "lock"))?;
-                    if let Some(k) = known.get_mut(dev_id)
-                        && full
-                        && k.report.contains_key("gcode_state")
-                    {
-                        k.live = true;
-                        return Ok(k.report.clone());
+            match self.poll(Duration::from_millis(100)) {
+                Some(Event::Message { dev_id: from, .. }) if from == dev_id => {
+                    if let Some(report) = self.live_report(dev_id) {
+                        return Ok(report);
                     }
                 }
                 Some(Event::SubscribeFailure) => {
@@ -332,6 +317,31 @@ impl Agent {
             return Ok(k.report);
         }
         Err(fail(title, tr("Der Drucker hat in 20 Sekunden keinen Zustand gemeldet. Ist er eingeschaltet und verbunden?", "The printer reported no state within 20 seconds. Is it switched on and connected?")))
+    }
+
+    /// The report of a printer, if it is complete and current.
+    fn live_report(&self, dev_id: &str) -> Option<Map<String, Value>> {
+        let known = self.known.lock().ok()?;
+        let k = known.get(dev_id)?;
+        (k.live && k.seen.elapsed() < Duration::from_secs(30) && k.report.contains_key("gcode_state")).then(|| k.report.clone())
+    }
+
+    /// Subscribes to the reports of a printer and asks it for a complete one. Needs the
+    /// connection to the server.
+    fn subscribe(&self, dev_id: &str) {
+        let id = cstr(dev_id);
+        unsafe {
+            ffi::bp_set_user_selected_machine(self.h, id.as_ptr());
+            ffi::bp_add_subscribe(self.h, id.as_ptr());
+        }
+        self.ask_report(dev_id);
+    }
+
+    /// Asks a subscribed printer for a complete report.
+    fn ask_report(&self, dev_id: &str) {
+        let id = cstr(dev_id);
+        let pushall = cstr(&format!(r#"{{"pushing":{{"sequence_id":"{}","command":"pushall","version":1,"push_target":1}}}}"#, self.next_seq()));
+        unsafe { ffi::bp_send_message(self.h, id.as_ptr(), pushall.as_ptr(), 0, 0) };
     }
 
     fn next_seq(&self) -> u64 {
@@ -409,6 +419,10 @@ impl Agent {
             let k = known.entry(dev_id.to_string()).or_insert_with(|| Known { report: Map::new(), seen: Instant::now(), live: false });
             merge(&mut k.report, print);
             k.seen = Instant::now();
+            // the answer to "pushall" is complete; later reports only carry changes
+            if print.get("command").and_then(Value::as_str) == Some("push_status") && k.report.contains_key("gcode_state") {
+                k.live = true;
+            }
         }
     }
 
@@ -587,6 +601,9 @@ fn serve(out: &mut File) -> i32 {
         );
         return 4;
     }
+    // the connection for printer reports takes a few seconds; it builds up while the window
+    // asks for the printer list
+    unsafe { ffi::bp_connect_server(agent.h) };
     send(out, &Reply::Ready { user: agent.user_name() });
     loop {
         let command = match rx.recv_timeout(Duration::from_millis(500)) {

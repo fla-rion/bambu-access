@@ -480,6 +480,11 @@ fn finished(goal: Goal, r: report::Report, target: &Path) {
         headline.push_str(&trf!(" Platten mit Warnungen: {}.", " Plates with warnings: {}.", warnings));
     }
     *app().report.borrow_mut() = Some(r);
+    // printing is likely next: the connection to the printer builds up meanwhile
+    #[cfg(windows)]
+    if !app().config.borrow().last_printer.is_empty() {
+        super::session::prepare();
+    }
     if app().file.borrow().is_none() {
         app().dirty.set(false);
     }
@@ -517,8 +522,6 @@ impl ResultPage {
             direct.on_click(|_| super::print::print_on_printer());
             let connect = row.button(tr("Mit Bambu Connect drucken", "Print with Bambu Connect"));
             connect.on_click(|_| print_with_connect());
-            let status = row.button(tr("Druckerstatus und Steuerung…", "Printer status and control…"));
-            status.on_click(|_| super::monitor::printer_control());
         }
         let studio = row.button(tr("In Bambu Studio öffnen", "Open in Bambu Studio"));
         buttons.heading(tr("Datei", "File"));

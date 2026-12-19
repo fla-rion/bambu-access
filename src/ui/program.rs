@@ -219,7 +219,7 @@ pub fn shortcuts() {
          Überall:\n\
          Tab und Umschalt+Tab: zum nächsten oder vorigen Feld\n\
          Strg+Tab und Strg+Umschalt+Tab: zum nächsten oder vorigen Reiter\n\
-         Strg+1 bis Strg+9: direkt zu einem Reiter\n\
+         Strg+1 bis Strg+9, Strg+0: direkt zu einem Reiter\n\
          Strg+F: eine Einstellung in Druck-, Filament- und Druckerprofil finden\n\
          Alt oder F10: Menü\n\
          F1: diese Hilfe\n\
@@ -238,7 +238,7 @@ pub fn shortcuts() {
          \n\
          Drucker:\n\
          Strg+P: auf dem Drucker drucken\n\
-         Strg+Umschalt+P: Zustand des Druckers, pausieren, fortsetzen, abbrechen, Geschwindigkeit, kalibrieren\n\
+         Strg+0, Reiter Druckerstatus: Zustand des Druckers, pausieren, fortsetzen, abbrechen, Geschwindigkeit, kalibrieren\n\
          \n\
          In der Modellliste:\n\
          Entf: Modell entfernen\n\
@@ -259,7 +259,7 @@ pub fn shortcuts() {
          Everywhere:\n\
          Tab and Shift+Tab: next or previous field\n\
          Ctrl+Tab and Ctrl+Shift+Tab: next or previous tab\n\
-         Ctrl+1 to Ctrl+9: go to a tab directly\n\
+         Ctrl+1 to Ctrl+9, Ctrl+0: go to a tab directly\n\
          Ctrl+F: find a setting in the print, filament and printer profile\n\
          Alt or F10: menu\n\
          F1: this help\n\
@@ -278,7 +278,7 @@ pub fn shortcuts() {
          \n\
          Printer:\n\
          Ctrl+P: print on the printer\n\
-         Ctrl+Shift+P: state of the printer, pause, resume, stop, speed, calibrate\n\
+         Ctrl+0, Printer status tab: state of the printer, pause, resume, stop, speed, calibrate\n\
          \n\
          In the model list:\n\
          Delete: remove model\n\

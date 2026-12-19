@@ -1,88 +1,46 @@
-//! "Printer status and control": the state of a printer, read again every few seconds, and
-//! pause, resume, stop, speed and calibration, through Bambu Cloud (`engine::cloud`).
+//! The tab "Printer status": the state of a printer, read again every few seconds while the tab
+//! is open, and pause, resume, stop, speed and calibration, through Bambu Cloud on the shared
+//! connection (`session`).
 
+use super::session::session;
 use super::widgets::*;
-use super::{announce, app};
-use crate::engine::cloud::{self, Action, Client, Command, Printer, PrinterStatus, Reply};
-use crate::engine::i18n::{lang, tr};
+use super::{Page, Tab, announce, app};
+use crate::engine::cloud::{self, Action, Command, Printer, PrinterStatus, Reply};
+use crate::engine::i18n::tr;
 use crate::engine::studio::Problem;
 use crate::trf;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wxdragon::prelude::*;
 
-/// How often the state is read again while the dialog is open.
+/// How often the state is read again while the tab is open.
 const EVERY: Duration = Duration::from_secs(5);
 /// How long to wait after the printer did not answer.
 const RETRY: Duration = Duration::from_secs(15);
-
-type Answer = Box<dyn FnOnce(Reply)>;
-
-/// The connection to the second process: one command at a time, in order.
-#[derive(Default)]
-struct Session {
-    client: Option<Arc<Mutex<Client>>>,
-    busy: bool,
-    queue: VecDeque<(Command, Answer)>,
-    /// False once the dialog is closed: late answers must not touch its controls.
-    open: bool,
-}
-
-fn internal() -> Reply {
-    Reply::Failed { title: tr("Interner Fehler", "Internal error").into(), text: tr("Versuche es noch einmal.", "Try again.").into() }
-}
-
-fn send(s: &Rc<RefCell<Session>>, command: Command, answer: impl FnOnce(Reply) + 'static) {
-    s.borrow_mut().queue.push_back((command, Box::new(answer)));
-    pump(s);
-}
-
-fn pump(s: &Rc<RefCell<Session>>) {
-    let (client, command, answer) = {
-        let mut b = s.borrow_mut();
-        if b.busy || !b.open {
-            return;
-        }
-        let Some(client) = b.client.clone() else { return };
-        let Some((command, answer)) = b.queue.pop_front() else { return };
-        b.busy = true;
-        (client, command, answer)
-    };
-    let s = s.clone();
-    let work = move || client.lock().map(|c| c.request(&command, |_| {})).unwrap_or_else(|_| internal());
-    app().spawn(work, || {}, move |reply| {
-        let open = {
-            let mut b = s.borrow_mut();
-            b.busy = false;
-            b.open
-        };
-        if open {
-            answer(reply.unwrap_or_else(internal));
-        }
-        pump(&s);
-    });
-}
 
 #[derive(Default)]
 struct Data {
     printers: Vec<Printer>,
     status: Option<PrinterStatus>,
-    /// Last announced state, to speak only changes.
+    /// Last state, to announce only changes.
     headline: String,
-    /// Counts printer changes, so that the refresh of a printer no longer shown stops.
+    /// Counts restarts of the refresh, so that an old one stops.
     generation: u32,
+    connecting: bool,
+    watching: bool,
+    /// The first state after coming to the tab is not announced: changing tabs speaks only
+    /// the name of the tab.
+    quiet: bool,
     /// A command for the printer is on its way.
     acting: bool,
 }
 
 #[derive(Clone)]
-struct View {
-    dialog: Dialog,
+pub struct StatusPage {
     form: Form,
     info: TextCtrl,
+    retry: Button,
     main: Form,
     printer: Choice,
     state: TextCtrl,
@@ -92,22 +50,14 @@ struct View {
     speed_group: Form,
     speed: Choice,
     calibrate: Button,
-    session: Rc<RefCell<Session>>,
     data: Rc<RefCell<Data>>,
 }
 
-pub fn printer_control() {
-    let Some(studio) = app().need_studio() else { return };
-    let setup = match cloud::setup(&studio, lang()) {
-        Ok(s) => s,
-        Err(p) => return error(&app().frame(), &p),
-    };
-    let session = Rc::new(RefCell::new(Session { open: true, ..Default::default() }));
-    let keep = session.clone();
-    let title = tr("Druckerstatus und Steuerung", "Printer status and control");
-    dialog_with(&app().frame(), title, (640, 560), (tr("Schließen", "Close"), None), move |form, dialog| {
+impl StatusPage {
+    pub fn new(form: &Form) -> Rc<dyn Page> {
         let info = form.reading(tr("Verbindung", "Connection"), 44, false);
-        info.change_value(tr("Verbinde mit Bambu Cloud über Bambu Studio…", "Connecting to Bambu Cloud through Bambu Studio…"));
+        let retry = form.button(tr("Noch einmal verbinden", "Connect again"));
+        retry.show(false);
         let main = form.group(true);
         let printer = main.choice(tr("Drucker", "Printer"), &[], None);
         let state = main.reading(tr("Zustand des Druckers", "State of the printer"), 150, true);
@@ -125,26 +75,18 @@ pub fn printer_control() {
         }
         speed_group.show(false);
         main.show(false);
-        info.set_focus();
 
-        let v = View {
-            dialog,
-            form: *form,
-            info,
-            main,
-            printer,
-            state,
-            pause,
-            resume,
-            stop,
-            speed_group,
-            speed,
-            calibrate,
-            session: session.clone(),
-            data: Default::default(),
-        };
+        let v = Self { form: *form, info, retry, main, printer, state, pause, resume, stop, speed_group, speed, calibrate, data: Default::default() };
         let c = v.clone();
-        printer.on_selection_changed(move |_| c.select());
+        retry.on_click(move |_| {
+            // the button goes away, so the focus moves first
+            c.info.set_focus();
+            c.retry.show(false);
+            c.form.layout();
+            c.enter();
+        });
+        let c = v.clone();
+        printer.on_selection_changed(move |_| c.select(false));
         let c = v.clone();
         pause.on_click(move |_| c.act(Action::Pause));
         let c = v.clone();
@@ -161,51 +103,65 @@ pub fn printer_control() {
         });
         let c = v.clone();
         calibrate.on_click(move |_| c.ask_calibration());
-        v.connect(setup.clone());
-        Box::new(|| true)
-    });
-    let mut s = keep.borrow_mut();
-    s.open = false;
-    s.client = None;
-    s.queue.clear();
+        Rc::new(v)
+    }
 }
 
-impl View {
-    fn open(&self) -> bool {
-        self.session.borrow().open
+impl Page for StatusPage {
+    fn show(&self) {
+        self.enter();
+    }
+}
+
+impl StatusPage {
+    fn visible() -> bool {
+        app().current_tab() == Some(Tab::Status)
     }
 
-    fn connect(&self, setup: cloud::Setup) {
+    /// Connects, or starts reading the state again, if neither is going on.
+    fn enter(&self) {
+        let (connecting, watching, has_printers) = {
+            let d = self.data.borrow();
+            (d.connecting, d.watching, !d.printers.is_empty())
+        };
+        if connecting || watching {
+            return;
+        }
+        if has_printers {
+            return self.select(true);
+        }
+        self.data.borrow_mut().connecting = true;
+        self.info.change_value(tr("Verbinde mit Bambu Cloud über Bambu Studio…", "Connecting to Bambu Cloud through Bambu Studio…"));
         let v = self.clone();
-        app().spawn(
-            move || Client::start(&setup),
-            || {},
-            move |r| {
-                if !v.open() {
-                    return;
+        session().connect(move |r| match r {
+            Ok(user) => {
+                let who = if user.is_empty() { String::new() } else { trf!(" als {}", " as {}", user) };
+                v.info.change_value(&trf!("Angemeldet{}.", "Signed in{}.", who));
+                let known = session().printers.borrow().clone();
+                if let Some(list) = known {
+                    return v.fill(list);
                 }
-                match r {
-                    Some(Ok((client, user))) => {
-                        v.session.borrow_mut().client = Some(Arc::new(Mutex::new(client)));
-                        let who = if user.is_empty() { String::new() } else { trf!(" als {}", " as {}", user) };
-                        v.info.change_value(&trf!("Angemeldet{}.", "Signed in{}.", who));
-                        let c = v.clone();
-                        send(&v.session, Command::Printers, move |r| match r {
-                            Reply::Printers { list } => c.fill(list),
-                            Reply::Failed { title, text } => c.fail(&title, &text),
-                            _ => {}
-                        });
-                    }
-                    Some(Err((title, text))) => v.fail(&title, &text),
-                    None => v.fail(tr("Interner Fehler", "Internal error"), tr("Versuche es noch einmal.", "Try again.")),
-                }
-            },
-        );
+                let c = v.clone();
+                session().list_printers(move |r| match r {
+                    Reply::Printers { list } => c.fill(list),
+                    Reply::Failed { title, text } => c.failed(&title, &text),
+                    _ => {}
+                });
+            }
+            Err((title, text)) => v.failed(&title, &text),
+        });
     }
 
-    fn fail(&self, title: &str, text: &str) {
+    /// A connection problem: said in the field and offered to try again, without a dialog
+    /// that would pop up just because the tab was opened.
+    fn failed(&self, title: &str, text: &str) {
+        self.data.borrow_mut().connecting = false;
         self.info.change_value(&format!("{title}. {text}"));
-        error(&self.dialog, &Problem::new(title, text));
+        self.retry.show(true);
+        self.form.layout();
+        if Self::visible() {
+            announce(title);
+        }
     }
 
     fn selected(&self) -> Option<Printer> {
@@ -214,8 +170,9 @@ impl View {
     }
 
     fn fill(&self, list: Vec<Printer>) {
+        self.data.borrow_mut().connecting = false;
         if list.is_empty() {
-            return self.fail(
+            return self.failed(
                 tr("Kein Drucker gefunden", "No printer found"),
                 tr(
                     "An dein Bambu-Lab-Konto ist kein Drucker gebunden. Binde ihn in Bambu Studio oder Bambu Handy an das Konto.",
@@ -223,43 +180,49 @@ impl View {
                 ),
             );
         }
-        let last = super::print::LAST_PRINTER.with_borrow(Clone::clone);
+        let last = app().config.borrow().last_printer.clone();
         let pick = list.iter().position(|p| p.dev_id == last).or_else(|| list.iter().position(|p| p.online)).unwrap_or(0);
         let names: Vec<String> = list.iter().map(|p| p.name.clone()).collect();
         self.data.borrow_mut().printers = list;
         set_items(&self.printer, &names, Some(pick));
         self.main.show(true);
         self.form.layout();
-        self.state.set_focus();
-        self.select();
+        self.select(true);
     }
 
-    /// Shows the printer chosen in the list and starts reading its state.
-    fn select(&self) {
+    /// Starts reading the state of the printer chosen in the list. `quiet` keeps its first
+    /// state from being announced.
+    fn select(&self, quiet: bool) {
         let Some(p) = self.selected() else { return };
-        super::print::LAST_PRINTER.with_borrow_mut(|l| l.clone_from(&p.dev_id));
+        app().config.borrow_mut().last_printer.clone_from(&p.dev_id);
         let generation = {
             let mut d = self.data.borrow_mut();
             d.generation += 1;
-            d.status = None;
-            d.headline.clear();
+            d.quiet = quiet;
+            d.watching = p.online;
+            if !quiet {
+                d.status = None;
+                d.headline.clear();
+            }
             d.generation
         };
-        self.show_controls(None);
         if !p.online {
-            let text = trf!("{} ist ausgeschaltet oder nicht verbunden.", "{} is switched off or not connected.", p.name);
-            self.state.change_value(&text);
-            return announce(&text);
+            self.show_controls(None);
+            self.state.change_value(&trf!("{} ist ausgeschaltet oder nicht verbunden.", "{} is switched off or not connected.", p.name));
+            return;
         }
-        self.state.change_value(&trf!("Frage {} nach dem Zustand…", "Asking {} for its state…", p.name));
+        if !quiet || self.state.get_value().trim().is_empty() {
+            self.state.change_value(&trf!("Frage {} nach dem Zustand…", "Asking {} for its state…", p.name));
+        }
         self.watch(generation, p.dev_id);
     }
 
-    /// Reads the state now and again every few seconds, as long as this printer is shown.
+    /// Reads the state now and again every few seconds, while the tab is open and this
+    /// printer is chosen.
     fn watch(&self, generation: u32, dev_id: String) {
         let v = self.clone();
         let id = dev_id.clone();
-        send(&self.session, Command::Status { dev_id }, move |r| {
+        session().send(Command::Status { dev_id }, |_| {}, move |r| {
             if v.data.borrow().generation != generation {
                 return;
             }
@@ -275,13 +238,20 @@ impl View {
                 }
                 _ => EVERY,
             };
+            if !Self::visible() {
+                v.data.borrow_mut().watching = false;
+                return;
+            }
             let c = v.clone();
             app().spawn(
                 move || std::thread::sleep(wait),
                 || {},
                 move |_| {
-                    if c.open() && c.data.borrow().generation == generation {
+                    let current = c.data.borrow().generation == generation;
+                    if current && Self::visible() {
                         c.watch(generation, id);
+                    } else if current {
+                        c.data.borrow_mut().watching = false;
                     }
                 },
             );
@@ -298,12 +268,13 @@ impl View {
             self.speed.set_selection(u32::from(level - 1));
         }
         let headline = status.headline();
-        let changed = {
+        let (changed, quiet) = {
             let mut d = self.data.borrow_mut();
             d.status = Some(status);
-            std::mem::replace(&mut d.headline, headline.clone()) != headline
+            let changed = std::mem::replace(&mut d.headline, headline.clone()) != headline;
+            (changed, std::mem::replace(&mut d.quiet, false))
         };
-        if changed {
+        if changed && !quiet && Self::visible() {
             let name = self.selected().map(|p| p.name).unwrap_or_default();
             announce(&format!("{name}: {headline}"));
         }
@@ -346,14 +317,17 @@ impl View {
         }
         self.info.change_value(&action.sent_text());
         let v = self.clone();
-        send(&self.session, Command::Control { dev_id: p.dev_id, action }, move |r| {
+        session().send(Command::Control { dev_id: p.dev_id, action }, |_| {}, move |r| {
             v.data.borrow_mut().acting = false;
             match r {
                 Reply::Done { text } => {
                     v.info.change_value(&text);
                     announce(&text);
                 }
-                Reply::Failed { title, text } => v.fail(&title, &text),
+                Reply::Failed { title, text } => {
+                    v.info.change_value(&format!("{title}. {text}"));
+                    error(&app().frame(), &Problem::new(&title, text));
+                }
                 _ => {}
             }
         });
@@ -367,7 +341,7 @@ impl View {
             name
         );
         let title = tr("Druck abbrechen?", "Stop print?");
-        if ask(&self.dialog, title, &text, tr("Druck abbrechen", "Stop print"), tr("Weiterdrucken", "Keep printing")) == Some(true) {
+        if ask(&app().frame(), title, &text, tr("Druck abbrechen", "Stop print"), tr("Weiterdrucken", "Keep printing")) == Some(true) {
             self.act(Action::Stop);
         }
     }
@@ -379,7 +353,7 @@ impl View {
         let out = chosen.clone();
         let title = tr("Drucker kalibrieren", "Calibrate printer");
         let buttons = (tr("Kalibrierung starten", "Start calibration"), Some(tr("Abbrechen", "Cancel")));
-        let ok = dialog_with(&self.dialog, title, (480, 340), buttons, move |form, _| {
+        let ok = dialog_with(&app().frame(), title, (480, 340), buttons, move |form, _| {
             form.note(tr(
                 "Das Druckbett muss leer sein. Je nach Auswahl dauert es einige Minuten bis eine halbe Stunde.",
                 "The bed must be empty. Depending on the choice it takes a few minutes up to half an hour.",

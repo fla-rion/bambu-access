@@ -3,15 +3,14 @@
 
 use super::widgets::*;
 use super::{announce, app};
-use crate::engine::cloud::{self, Client, Command, Job, Printer, Reply, Sliced, Tray};
-use crate::engine::i18n::{lang, tr};
+use super::session::session;
+use crate::engine::cloud::{self, Command, Job, Printer, Reply, Sliced, Tray};
+use crate::engine::i18n::tr;
 use crate::engine::studio::Problem;
 use crate::trf;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex};
 use wxdragon::prelude::*;
 
 /// Choices that stay for the next print while the program runs.
@@ -24,20 +23,13 @@ struct Options {
 
 thread_local! {
     static OPTIONS: Cell<Options> = const { Cell::new(Options { use_ams: true, bed_leveling: true, flow_cali: false }) };
-    pub(super) static LAST_PRINTER: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 #[derive(Default)]
 struct State {
-    client: Option<Arc<Mutex<Client>>>,
-    cancel: Option<Box<dyn Fn()>>,
     printers: Vec<Printer>,
     /// Report of the chosen printer: id, state, loaded trays.
     status: Option<(String, String, Vec<Tray>)>,
-    /// A command is on its way.
-    busy: bool,
-    /// Status to ask for once the current command is answered.
-    pending: Option<String>,
     sending: bool,
     /// What to say once the dialog is closed.
     done: Option<String>,
@@ -67,10 +59,6 @@ pub fn print_on_printer() {
     }
     let Some(file) = super::slicing::result_file() else { return };
     let Some(studio) = app().need_studio() else { return };
-    let setup = match cloud::setup(&studio, lang()) {
-        Ok(s) => s,
-        Err(p) => return error(&app().frame(), &p),
-    };
     // files sliced before this was done lack the model code of the printer
     if let Err(e) = cloud::fill_model_id(&file, &studio.profiles) {
         let text = trf!("Die Druckdatei lässt sich nicht ergänzen: {}", "The print file cannot be completed: {}", e);
@@ -116,7 +104,7 @@ pub fn print_on_printer() {
         });
         leveling.on_toggled(move |_| OPTIONS.set(Options { bed_leveling: leveling.get_value(), ..OPTIONS.get() }));
         flow.on_toggled(move |_| OPTIONS.set(Options { flow_cali: flow.get_value(), ..OPTIONS.get() }));
-        v.connect(setup.clone());
+        v.connect();
         let c = v.clone();
         Box::new(move || {
             c.send();
@@ -129,13 +117,8 @@ pub fn print_on_printer() {
     if let Some(text) = s.done.take() {
         announce(&text);
     }
-    // a command still on its way keeps the second process until it is answered
-    s.client = None;
-    if s.sending
-        && !printed
-        && let Some(cancel) = s.cancel.take()
-    {
-        cancel();
+    if s.sending && !printed {
+        session().cancel_print();
         announce(tr("Senden wird abgebrochen", "Cancelling sending"));
     }
 }
@@ -151,76 +134,41 @@ impl View {
         error(&self.dialog, &Problem::new(title, text));
     }
 
-    fn connect(&self, setup: cloud::Setup) {
+    fn connect(&self) {
         let v = self.clone();
-        app().spawn(
-            move || Client::start(&setup),
-            || {},
-            move |r| {
-                if !v.state.borrow().open {
-                    return;
-                }
-                match r {
-                    Some(Ok((client, user))) => {
-                        {
-                            let mut s = v.state.borrow_mut();
-                            s.cancel = Some(Box::new(client.canceller()));
-                            s.client = Some(Arc::new(Mutex::new(client)));
-                        }
-                        let who = if user.is_empty() { String::new() } else { trf!(" als {}", " as {}", user) };
-                        v.say(&trf!("Angemeldet{}. Drucker werden abgefragt…", "Signed in{}. Asking for the printers…", who));
-                        v.ask(Command::Printers);
-                    }
-                    Some(Err((title, text))) => v.fail(&title, &text),
-                    None => v.fail(tr("Interner Fehler", "Internal error"), tr("Versuche es noch einmal.", "Try again.")),
-                }
-            },
-        );
-    }
-
-    /// Sends a command to the second process and handles the answer.
-    fn ask(&self, command: Command) {
-        let client = {
-            let mut s = self.state.borrow_mut();
-            let Some(client) = s.client.clone() else { return };
-            if s.busy {
-                if let Command::Status { dev_id } = command {
-                    s.pending = Some(dev_id);
-                }
+        session().connect(move |r| {
+            if !v.state.borrow().open {
                 return;
             }
-            s.busy = true;
-            client
-        };
-        let (tx, rx) = channel();
-        let v = self.clone();
-        let tick = move || {
-            while let Ok(Reply::Stage { stage, percent }) = rx.try_recv() {
-                if v.state.borrow().open {
-                    v.say(&cloud::stage_text(stage, percent));
+            match r {
+                Ok(user) => {
+                    let who = if user.is_empty() { String::new() } else { trf!(" als {}", " as {}", user) };
+                    // the list read in the background before is good enough to start with
+                    if let Some(list) = session().printers.borrow().clone() {
+                        v.info.change_value(&trf!("Angemeldet{}.", "Signed in{}.", who));
+                        return v.fill_printers(list);
+                    }
+                    v.say(&trf!("Angemeldet{}. Drucker werden abgefragt…", "Signed in{}. Asking for the printers…", who));
+                    let c = v.clone();
+                    session().list_printers(move |r| c.answer(Some(r)));
                 }
-            }
-        };
-        let v = self.clone();
-        let work = move || {
-            let c = client.lock().expect("only one request at a time");
-            c.request(&command, |r| {
-                let _ = tx.send(r.clone());
-            })
-        };
-        app().spawn(work, tick, move |reply| {
-            let pending = {
-                let mut s = v.state.borrow_mut();
-                s.busy = false;
-                s.pending.take()
-            };
-            v.answer(reply);
-            if let Some(dev_id) = pending
-                && v.state.borrow().open
-            {
-                v.ask(Command::Status { dev_id });
+                Err((title, text)) => v.fail(&title, &text),
             }
         });
+    }
+
+    /// Sends a command on the shared connection and handles the answer.
+    fn ask(&self, command: Command) {
+        let v = self.clone();
+        let step = move |r: Reply| {
+            if let Reply::Stage { stage, percent } = r
+                && v.state.borrow().open
+            {
+                v.say(&cloud::stage_text(stage, percent));
+            }
+        };
+        let v = self.clone();
+        session().send(command, step, move |r| v.answer(Some(r)));
     }
 
     fn answer(&self, reply: Option<Reply>) {
@@ -237,8 +185,8 @@ impl View {
                 self.state.borrow_mut().sending = false;
                 let name = self.selected().map(|p| p.name).unwrap_or_default();
                 let text = trf!(
-                    "Der Druck auf {} ist gestartet. Strg+Umschalt+P zeigt seinen Zustand.",
-                    "The print on {} has started. Ctrl+Shift+P shows its state.",
+                    "Der Druck auf {} ist gestartet. Strg+0 zeigt seinen Zustand.",
+                    "The print on {} has started. Ctrl+0 shows its state.",
                     name
                 );
                 if open {
@@ -276,7 +224,7 @@ impl View {
                 ),
             );
         }
-        let last = LAST_PRINTER.with_borrow(Clone::clone);
+        let last = app().config.borrow().last_printer.clone();
         let pick = list.iter().position(|p| p.dev_id == last).or_else(|| list.iter().position(|p| p.online)).unwrap_or(0);
         let names: Vec<String> = list.iter().map(Printer::describe).collect();
         self.state.borrow_mut().printers = list;
@@ -291,7 +239,7 @@ impl View {
 
     fn printer_changed(&self) {
         let Some(p) = self.selected() else { return };
-        LAST_PRINTER.with_borrow_mut(|l| l.clone_from(&p.dev_id));
+        app().config.borrow_mut().last_printer.clone_from(&p.dev_id);
         self.state.borrow_mut().status = None;
         if !p.online {
             self.mapping.change_value(tr("Der Drucker ist ausgeschaltet oder nicht verbunden.", "The printer is switched off or not connected."));
@@ -335,12 +283,6 @@ impl View {
             let s = self.state.borrow();
             if s.sending {
                 return announce(tr("Wird schon gesendet.", "Already sending."));
-            }
-            if s.client.is_none() {
-                return announce(tr("Noch nicht verbunden.", "Not connected yet."));
-            }
-            if s.busy {
-                return announce(tr("Der Drucker wird noch abgefragt. Versuche es gleich noch einmal.", "Still asking the printer. Try again in a moment."));
             }
         }
         let Some(p) = self.selected() else { return announce(tr("Wähle zuerst einen Drucker.", "Choose a printer first.")) };
