@@ -65,6 +65,7 @@ extern "C" {
 // Kinds of events delivered through bp_poll_event.
 enum {
     BP_EV_SERVER_CONNECTED  = 1,  // a = return code, b = reason code
+    BP_EV_PRINTER_CONNECTED = 2,  // s1 = dev id, "tunnel/" in front for the cloud tunnel
     BP_EV_MESSAGE           = 3,  // s1 = dev id, s2 = json payload
     BP_EV_HTTP_ERROR        = 6,  // a = http code, s1 = body
     BP_EV_SUBSCRIBE_FAILURE = 7,  // s1 = topic
@@ -254,6 +255,22 @@ int bp_init_log(bp_agent* h) { CALL_INT0("init_log", init_log); }
 int bp_set_cert_file(bp_agent* h, const char* folder, const char* name) { CALL_INT("set_cert_file", set_cert_file, str(folder), str(name)); }
 int bp_start(bp_agent* h) { CALL_INT0("start", start); }
 int bp_connect_server(bp_agent* h) { CALL_INT0("connect_server", connect_server); }
+// Fetches the certificate the plugin signs print jobs with ("update_cert" in the plugin,
+// check_cert in Bambu Studio). A synchronous cloud call of up to ten seconds.
+int bp_update_cert(bp_agent* h) { CALL_INT0("update_cert", update_cert); }
+
+// Installs the certificate for one printer, as Bambu Studio does when a printer connects.
+int bp_install_device_cert(bp_agent* h, const char* dev_id, int lan_only)
+{
+    auto f = sym<bambu_fn::install_device_cert>("install_device_cert");
+    if (!f || !h) return -1000;
+    try {
+        f(h->agent, str(dev_id), lan_only != 0);
+        return 0;
+    } catch (...) {
+        return -1001;
+    }
+}
 int bp_set_user_selected_machine(bp_agent* h, const char* dev_id) { CALL_INT("set_user_selected_machine", set_user_selected_machine, str(dev_id)); }
 int bp_send_message(bp_agent* h, const char* dev_id, const char* json, int qos, int flag) { CALL_INT("send_message", send_message, str(dev_id), str(json), qos, flag); }
 
@@ -355,7 +372,7 @@ int bp_install_callbacks(bp_agent* h)
         if (auto f = sym<bambu_fn::set_on_server_connected_fn>("set_on_server_connected_fn"))
             f(h->agent, [h](int rc, int reason) { h->push(BP_EV_SERVER_CONNECTED, rc, reason); });
         if (auto f = sym<bambu_fn::set_on_printer_connected_fn>("set_on_printer_connected_fn"))
-            f(h->agent, [](std::string) {});
+            f(h->agent, [h](std::string dev) { h->push(BP_EV_PRINTER_CONNECTED, 0, 0, std::move(dev)); });
         if (auto f = sym<bambu_fn::set_on_message_fn>("set_on_message_fn"))
             f(h->agent, [h](std::string dev, std::string msg) { h->push(BP_EV_MESSAGE, 0, 0, std::move(dev), std::move(msg)); });
         if (auto f = sym<bambu_fn::set_on_message_fn>("set_on_user_message_fn"))

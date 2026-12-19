@@ -20,6 +20,7 @@ mod ffi {
     use std::ffi::c_char;
 
     pub const EV_SERVER_CONNECTED: i32 = 1;
+    pub const EV_PRINTER_CONNECTED: i32 = 2;
     pub const EV_MESSAGE: i32 = 3;
     pub const EV_SUBSCRIBE_FAILURE: i32 = 7;
     pub const EV_PRINT_STATUS: i32 = 9;
@@ -77,6 +78,8 @@ mod ffi {
         pub fn bp_set_cert_file(h: *mut BpAgent, folder: *const c_char, name: *const c_char) -> i32;
         pub fn bp_start(h: *mut BpAgent) -> i32;
         pub fn bp_connect_server(h: *mut BpAgent) -> i32;
+        pub fn bp_update_cert(h: *mut BpAgent) -> i32;
+        pub fn bp_install_device_cert(h: *mut BpAgent, dev_id: *const c_char, lan_only: i32) -> i32;
         pub fn bp_set_user_selected_machine(h: *mut BpAgent, dev_id: *const c_char) -> i32;
         pub fn bp_send_message(h: *mut BpAgent, dev_id: *const c_char, json: *const c_char, qos: i32, flag: i32) -> i32;
         pub fn bp_set_country_code(h: *mut BpAgent, code: *const c_char) -> i32;
@@ -136,6 +139,10 @@ struct Agent {
     h: *mut ffi::BpAgent,
     known: std::sync::Mutex<std::collections::HashMap<String, Known>>,
     seq: std::sync::atomic::AtomicU64,
+    /// The printer chosen last, for which the plugin may ask for its certificate again.
+    selected: std::sync::Mutex<String>,
+    /// Fetching the certificate print jobs are signed with, started after the sign-in.
+    cert: std::sync::Mutex<Option<std::thread::JoinHandle<i32>>>,
 }
 
 // The shim guards its queue; Bambu Studio itself calls the plugin from several threads.
@@ -179,7 +186,7 @@ impl Agent {
         if h.is_null() {
             return Err(fail(title, tr("Das Netzwerk-Plugin startet nicht.", "The network plugin does not start.")));
         }
-        let agent = Agent { h, known: Default::default(), seq: std::sync::atomic::AtomicU64::new(1) };
+        let agent = Agent { h, known: Default::default(), seq: std::sync::atomic::AtomicU64::new(1), selected: Default::default(), cert: Default::default() };
         let config = cstr(&s.config_dir.to_string_lossy());
         let cert = cstr(&s.cert_dir.to_string_lossy());
         unsafe {
@@ -334,6 +341,9 @@ impl Agent {
             ffi::bp_set_user_selected_machine(self.h, id.as_ptr());
             ffi::bp_add_subscribe(self.h, id.as_ptr());
         }
+        if let Ok(mut s) = self.selected.lock() {
+            dev_id.clone_into(&mut s);
+        }
         self.ask_report(dev_id);
     }
 
@@ -342,6 +352,35 @@ impl Agent {
         let id = cstr(dev_id);
         let pushall = cstr(&format!(r#"{{"pushing":{{"sequence_id":"{}","command":"pushall","version":1,"push_target":1}}}}"#, self.next_seq()));
         unsafe { ffi::bp_send_message(self.h, id.as_ptr(), pushall.as_ptr(), 0, 0) };
+    }
+
+    /// Installs the certificate for a printer, as Bambu Studio does when it connects.
+    fn install_cert(&self, dev_id: &str) {
+        if dev_id.is_empty() {
+            return;
+        }
+        let id = cstr(dev_id);
+        unsafe { ffi::bp_install_device_cert(self.h, id.as_ptr(), 0) };
+    }
+
+    /// Starts fetching the certificate print jobs are signed with. Bambu Studio does this
+    /// on a thread of its own after the sign-in, because it may take up to ten seconds.
+    fn update_cert(&self) {
+        let h = self.h as usize;
+        // SAFETY: the agent lives until the process ends; Bambu Studio calls this from
+        // another thread too
+        let job = std::thread::spawn(move || unsafe { ffi::bp_update_cert(h as *mut ffi::BpAgent) });
+        if let Ok(mut c) = self.cert.lock() {
+            *c = Some(job);
+        }
+    }
+
+    /// Waits until the certificate is there, before the first print job.
+    fn wait_for_cert(&self) {
+        let job = self.cert.lock().ok().and_then(|mut c| c.take());
+        if let Some(job) = job {
+            let _ = job.join();
+        }
     }
 
     fn next_seq(&self) -> u64 {
@@ -397,6 +436,16 @@ impl Agent {
         let (s1, s2) = (take(ev.s1), take(ev.s2));
         Some(match ev.kind {
             ffi::EV_SERVER_CONNECTED => Event::ServerConnected { code: ev.a },
+            ffi::EV_PRINTER_CONNECTED => {
+                // as Bambu Studio does: without it the printer refuses the signature of a job
+                self.install_cert(s1.strip_prefix("tunnel/").unwrap_or(&s1));
+                Event::Other
+            }
+            ffi::EV_MESSAGE if s1.is_empty() && s2 == "wait_info" => {
+                let dev = self.selected.lock().map(|s| s.clone()).unwrap_or_default();
+                self.install_cert(&dev);
+                Event::Other
+            }
             ffi::EV_MESSAGE => {
                 self.remember(&s1, &s2);
                 Event::Message { dev_id: s1, json: s2 }
@@ -432,6 +481,8 @@ impl Agent {
         let sliced = cloud::read_sliced(&job.file).ok_or_else(|| fail(title, tr("Die Druckdatei lässt sich nicht lesen. Slice noch einmal.", "The print file cannot be read. Slice again.")))?;
         let plate = sliced.plate(job.plate).ok_or_else(|| fail(title, trf!("Platte {} ist nicht geslict.", "Plate {} is not sliced.", job.plate)))?;
         let report = self.status(&job.dev_id)?;
+        self.wait_for_cert();
+        self.install_cert(&job.dev_id);
         let state = report.get("gcode_state").and_then(Value::as_str).unwrap_or("");
         if cloud::is_busy(state) {
             return Err(fail(title, trf!("{} ist beschäftigt: {}. Warte, bis der Druck fertig ist.", "{} is busy: {}. Wait until the print is finished.", job.dev_name, cloud::state_text(state))));
@@ -604,6 +655,7 @@ fn serve(out: &mut File) -> i32 {
     // the connection for printer reports takes a few seconds; it builds up while the window
     // asks for the printer list
     unsafe { ffi::bp_connect_server(agent.h) };
+    agent.update_cert();
     send(out, &Reply::Ready { user: agent.user_name() });
     loop {
         let command = match rx.recv_timeout(Duration::from_millis(500)) {

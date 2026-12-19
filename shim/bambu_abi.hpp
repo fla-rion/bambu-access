@@ -97,6 +97,8 @@ typedef int         (*destroy_agent)(void* agent);
 typedef int         (*init_log)(void* agent);
 typedef int         (*set_config_dir)(void* agent, std::string config_dir);
 typedef int         (*set_cert_file)(void* agent, std::string folder, std::string filename);
+typedef int         (*update_cert)(void* agent);
+typedef void        (*install_device_cert)(void* agent, std::string dev_id, bool lan_only);
 typedef int         (*set_country_code)(void* agent, std::string country_code);
 typedef int         (*start)(void* agent);
 typedef int         (*set_on_ssdp_msg_fn)(void* agent, OnMsgArrivedFn fn);

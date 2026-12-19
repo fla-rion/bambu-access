@@ -468,7 +468,10 @@ pub fn error_text(code: i32) -> String {
         -17 => tr("Zeitüberschreitung. Versuche es noch einmal.", "Timed out. Try again."),
         -18 => tr("Abgebrochen.", "Cancelled."),
         -24 | -25 => tr("Bambu Cloud hat den Druckauftrag nicht angenommen: Die Druckdatei passt nicht zu einem Drucker, den die Cloud kennt. Slice noch einmal.", "Bambu Cloud did not accept the print job: the print file does not match a printer the cloud knows. Slice again."),
-        -26 => tr("Der Drucker hat die Signatur des Auftrags abgelehnt. Aktualisiere Bambu Studio.", "The printer refused the signature of the job. Update Bambu Studio."),
+        -26 => tr(
+            "Bambu Lab hat den Auftrag nicht angenommen, weil die Signatur fehlt oder abgelehnt wurde. Versuche es noch einmal; bleibt es dabei, drucke mit „Mit Bambu Connect drucken“ im Reiter Ergebnis.",
+            "Bambu Lab did not accept the job because its signature is missing or was refused. Try again; if it stays like this, print with “Print with Bambu Connect” on the Result tab.",
+        ),
         -3010 | -3110 => tr("Bambu Cloud konnte das Projekt nicht anlegen. Versuche es später noch einmal.", "Bambu Cloud could not create the project. Try again later."),
         -3020 | -3030 | -3100 | -3040 | -3050 | -3060 => {
             tr("Das Hochladen zu Bambu Cloud ist fehlgeschlagen. Prüfe die Internetverbindung.", "Uploading to Bambu Cloud failed. Check the internet connection.")
