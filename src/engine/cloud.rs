@@ -464,6 +464,7 @@ pub fn error_text(code: i32) -> String {
     match code {
         -17 => tr("Zeitüberschreitung. Versuche es noch einmal.", "Timed out. Try again."),
         -18 => tr("Abgebrochen.", "Cancelled."),
+        -24 | -25 => tr("Bambu Cloud hat den Druckauftrag nicht angenommen: Die Druckdatei passt nicht zu einem Drucker, den die Cloud kennt. Slice noch einmal.", "Bambu Cloud did not accept the print job: the print file does not match a printer the cloud knows. Slice again."),
         -26 => tr("Der Drucker hat die Signatur des Auftrags abgelehnt. Aktualisiere Bambu Studio.", "The printer refused the signature of the job. Update Bambu Studio."),
         -3010 | -3110 => tr("Bambu Cloud konnte das Projekt nicht anlegen. Versuche es später noch einmal.", "Bambu Cloud could not create the project. Try again later."),
         -3020 | -3030 | -3100 | -3040 | -3050 | -3060 => {
@@ -636,6 +637,65 @@ fn ended() -> (String, String) {
     )
 }
 
+/// The model code of a printer (`N2S` for the A1) from the profiles of Bambu Studio.
+fn model_id(profiles: &Path, printer_model: &str) -> Option<String> {
+    let name = format!("{printer_model}.json");
+    std::fs::read_dir(profiles).ok()?.flatten().find_map(|vendor| {
+        let text = std::fs::read_to_string(vendor.path().join("machine").join(&name)).ok()?;
+        let v: Value = serde_json::from_str(&text).ok()?;
+        v.get("model_id")?.as_str().filter(|s| !s.is_empty()).map(String::from)
+    })
+}
+
+/// Writes the model code of the printer into a sliced file where it is missing.
+///
+/// The command line of Bambu Studio reads that code only from `profiles/BBL/machine_full`
+/// inside its installation, which a normal installation does not have, so it leaves
+/// `printer_model_id` empty. Bambu Cloud then refuses the print job (error -25). Returns
+/// true if the file was changed.
+pub fn fill_model_id(file: &Path, profiles: &Path) -> Result<bool, String> {
+    const INFO: &str = "Metadata/slice_info.config";
+    const EMPTY: &str = r#"<metadata key="printer_model_id" value=""/>"#;
+    let mut zip = zip::ZipArchive::new(File::open(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut read = |name: &str| {
+        let mut s = String::new();
+        zip.by_name(name).ok()?.take(16 << 20).read_to_string(&mut s).ok()?;
+        Some(s)
+    };
+    let Some(info) = read(INFO) else { return Ok(false) };
+    if !info.contains(EMPTY) {
+        return Ok(false);
+    }
+    let settings = read("Metadata/project_settings.config").and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let printer_model = settings.as_ref().and_then(|s| s.get("printer_model")?.as_str().map(String::from)).unwrap_or_default();
+    let Some(id) = model_id(profiles, &printer_model) else { return Ok(false) };
+    let info = info.replace(EMPTY, &format!(r#"<metadata key="printer_model_id" value="{id}"/>"#));
+
+    let temp = file.with_extension("tmp");
+    let result = (|| -> zip::result::ZipResult<()> {
+        let mut out = zip::ZipWriter::new(File::create(&temp)?);
+        for i in 0..zip.len() {
+            let entry = zip.by_index_raw(i)?;
+            if entry.name() == INFO {
+                drop(entry);
+                use std::io::Write;
+                out.start_file(INFO, zip::write::SimpleFileOptions::default())?;
+                out.write_all(info.as_bytes())?;
+            } else {
+                out.raw_copy_file(entry)?;
+            }
+        }
+        out.finish()?.sync_all()?;
+        Ok(())
+    })();
+    drop(zip);
+    if let Err(e) = result.map_err(|e| e.to_string()).and_then(|()| std::fs::rename(&temp, file).map_err(|e| e.to_string())) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,5 +784,37 @@ mod tests {
         assert_eq!(p.filaments[0].kind, "PETG");
         assert_eq!(s.bed_type(p), "cool_plate");
         assert_eq!(s.bed_type.as_deref(), Some("textured_plate"));
+    }
+
+    #[test]
+    fn missing_printer_model_is_filled_in() {
+        let base = std::env::temp_dir().join(format!("bambu-access-model-{}", std::process::id()));
+        let machine = base.join("profiles").join("BBL").join("machine");
+        std::fs::create_dir_all(&machine).unwrap();
+        std::fs::write(machine.join("Bambu Lab A1.json"), r#"{"name":"Bambu Lab A1","model_id":"N2S"}"#).unwrap();
+        let path = base.join("a.gcode.3mf");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        let mut add = |name: &str, text: &str, opts: zip::write::SimpleFileOptions| {
+            use std::io::Write;
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        };
+        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        add("Metadata/plate_1.gcode", ";G-code", stored);
+        add("Metadata/slice_info.config", r#"<config><plate><metadata key="printer_model_id" value=""/></plate></config>"#, Default::default());
+        add("Metadata/project_settings.config", r#"{"printer_model":"Bambu Lab A1"}"#, Default::default());
+        zip.finish().unwrap();
+
+        assert_eq!(fill_model_id(&path, &base.join("profiles")), Ok(true));
+        assert_eq!(fill_model_id(&path, &base.join("profiles")), Ok(false));
+        let mut zip = zip::ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        let mut info = String::new();
+        zip.by_name("Metadata/slice_info.config").unwrap().read_to_string(&mut info).unwrap();
+        assert!(info.contains(r#"key="printer_model_id" value="N2S""#));
+        let mut gcode = String::new();
+        zip.by_name("Metadata/plate_1.gcode").unwrap().read_to_string(&mut gcode).unwrap();
+        assert_eq!(gcode, ";G-code");
+        drop(zip);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

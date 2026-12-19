@@ -71,6 +71,11 @@ pub fn print_on_printer() {
         Ok(s) => s,
         Err(p) => return error(&app().frame(), &p),
     };
+    // files sliced before this was done lack the model code of the printer
+    if let Err(e) = cloud::fill_model_id(&file, &studio.profiles) {
+        let text = trf!("Die Druckdatei lässt sich nicht ergänzen: {}", "The print file cannot be completed: {}", e);
+        return error(&app().frame(), &Problem::new(tr("Drucken geht nicht", "Cannot print"), text));
+    }
     let Some(sliced) = cloud::read_sliced(&file) else {
         let text = tr("Die Druckdatei lässt sich nicht lesen. Slice noch einmal.", "The print file cannot be read. Slice again.");
         return error(&app().frame(), &Problem::new(tr("Drucken geht nicht", "Cannot print"), text));

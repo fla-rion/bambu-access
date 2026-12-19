@@ -425,6 +425,10 @@ fn run(goal: Goal, name: &str, target: PathBuf) {
         let result = studio::run(&studio, &args, &dir, &stop)?;
         let ext = if goal == Goal::Slice { "gcode.3mf" } else { "3mf" };
         let made = dir.join(format!("{name}.{ext}"));
+        if goal == Goal::Slice {
+            // without the model code Bambu Cloud refuses the file; a failure here only matters there
+            let _ = crate::engine::cloud::fill_model_id(&made, &studio.profiles);
+        }
         std::fs::copy(&made, &to).map_err(|e| RunError::Failed(io_problem(&to, e)))?;
         Ok(report::read(&result, &dir, to))
     };

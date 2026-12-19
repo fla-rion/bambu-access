@@ -50,6 +50,7 @@ cargo test --release --lib
 - `different_settings_to_system` must list the changes, or Bambu Studio resets them when it opens the exported file.
 - Height ranges and model-level settings of grouped parts are dropped unless passed in `assembled_params` (`job::group_params`).
 - STEP files are refused. `step.rs` calls the exported C++ functions of the OpenCASCADE 7.6 DLLs next to `bambu-studio.exe` with hand-written struct layouts. It runs in a second process (`bambu-access.exe --read-step`, handled first in `main.rs`) so that a crash stays harmless.
+- `printer_model_id` in `slice_info.config` is read only from `resources/profiles/BBL/machine_full` of the installation, which normal installations lack, so it stays empty. Bambu Cloud refuses such files (error -25); `cloud::fill_model_id` writes the code from `profiles/<vendor>/machine/<printer_model>.json` after every slice and before printing.
 
 **Printing on the printer** (Windows only, `engine/cloud.rs`, `engine/cloud_agent.rs`, `ui/print.rs`, `shim/`), ported from bambuprint (UI-Hater/bambuprint):
 - It goes through Bambu Cloud with `bambu_networking.dll`, the network plugin Bambu Studio installs in `%APPDATA%\BambuStudio\plugins`, and with the sign-in Bambu Studio keeps there (config dir = the data folder of Bambu Studio). Without a sign-in the user is told to sign in once in Bambu Studio.
